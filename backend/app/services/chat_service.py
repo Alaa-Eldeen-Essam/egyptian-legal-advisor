@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Iterable
 
 from fastapi import HTTPException
@@ -9,12 +10,17 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.models import Conversation, Message
+from app.prompts import render_chat_system_prompt
 from app.schemas import ChatStreamRequest
 from app.services.provider_client import ProviderManager
 from app.services.retrieval_service import SourceEvidence, retrieve_local_sources, retrieve_web_sources
+from app.utils.legal_branches import legal_branch_label, normalize_branch_filter
 
 
 settings = get_settings()
+LEGAL_RESPONSE_SECTIONS = ("الخلاصة", "الأساس القانوني", "المصادر", "تنبيه")
+CITATION_MARKER_RE = re.compile(r"\[(\d+)\]")
+DISCLAIMER_TEXT = "هذا الرد لأغراض معلوماتية عامة ولا يغني عن استشارة محام مرخص."
 
 
 def _conversation_title_from_message(message: str) -> str:
@@ -26,7 +32,7 @@ def _conversation_title_from_message(message: str) -> str:
     Returns:
         str: Trimmed conversation title suitable for the sidebar.
     """
-    title = message.strip().splitlines()[0]
+    title = message.strip().splitlines()[0] if message.strip() else ""
     title = title[:60]
     return title or "محادثة جديدة"
 
@@ -74,38 +80,86 @@ def _serialize_source(source: SourceEvidence, index: int) -> dict:
     return payload
 
 
-def _build_system_prompt(sources: list[dict]) -> str:
-    """Assemble the Arabic legal-answer prompt with attached evidence.
+def _build_sources_block(sources: list[dict]) -> str:
+    """Format serialized sources into the prompt evidence block.
 
     Args:
         sources: Serialized citations available to the assistant.
 
     Returns:
-        str: System prompt instructing the model to answer with citations.
+        str: Preformatted source block inserted into the system prompt.
     """
-    lines = [
-        "أنت مساعد قانوني مصري متخصص.",
-        "أجب بالعربية الفصحى فقط ما لم يطلب المستخدم غير ذلك.",
-        "التزم حصراً بالمصادر المتاحة لك أدناه.",
-        "كل ادعاء قانوني جوهري يجب أن يحمل استشهاداً مثل [1] أو [2].",
-        "إذا كانت الأدلة غير كافية أو متعارضة، اذكر ذلك صراحة ولا تعطِ جواباً قاطعاً.",
-        "الرد يجب أن يتكون من الأقسام التالية فقط: الخلاصة، الأساس القانوني، المصادر، تنبيه.",
-        "يجب أن يوضح قسم التنبيه أن الرد معلوماتي وليس بديلاً عن استشارة محام مرخص.",
-        "",
-        "المصادر المتاحة:",
-    ]
+    lines: list[str] = []
     for source in sources:
         meta_bits = [source["citation_marker"], source["citation_label"]]
+        if source.get("legal_branch"):
+            meta_bits.append(f"الفرع: {legal_branch_label(source['legal_branch'])}")
         if source.get("page"):
             meta_bits.append(f"صفحة {source['page']}")
         if source.get("article_number"):
             meta_bits.append(f"مادة {source['article_number']}")
+        if source.get("court"):
+            meta_bits.append(str(source["court"]))
         if source.get("url"):
             meta_bits.append(source["url"])
         lines.append(" | ".join(str(bit) for bit in meta_bits if bit))
-        lines.append(source["excerpt"])
+        lines.append(str(source.get("excerpt") or "").strip())
         lines.append("")
     return "\n".join(lines).strip()
+
+
+def _build_system_prompt(sources: list[dict], legal_branch: str) -> str:
+    """Assemble the Arabic legal-answer prompt with branch-aware evidence.
+
+    Args:
+        sources: Serialized citations available to the assistant.
+        legal_branch: Normalized branch filter for the current turn.
+
+    Returns:
+        str: System prompt instructing the model to answer with citations.
+    """
+    return render_chat_system_prompt(_build_sources_block(sources), legal_branch)
+
+
+def _extract_section_body(answer: str, section_name: str) -> str:
+    """Extract one named section body from a structured legal answer.
+
+    Args:
+        answer: Full assistant answer.
+        section_name: Arabic section heading to extract.
+
+    Returns:
+        str: Section body text, or an empty string when absent.
+    """
+    pattern = rf"{re.escape(section_name)}\s*(.*?)(?=\n(?:{'|'.join(map(re.escape, LEGAL_RESPONSE_SECTIONS))})\s*$|\Z)"
+    match = re.search(pattern, answer, flags=re.MULTILINE | re.DOTALL)
+    return match.group(1).strip() if match else ""
+
+
+def _build_insufficient_evidence_answer(legal_branch: str) -> str:
+    """Build the refusal used when retrieval produced no authoritative evidence.
+
+    Args:
+        legal_branch: Normalized branch filter for the current turn.
+
+    Returns:
+        str: Structured Arabic refusal with the required sections.
+    """
+    branch_context = (
+        f"ضمن فرع {legal_branch_label(legal_branch)}"
+        if legal_branch != "all"
+        else "ضمن الفروع القانونية المتاحة"
+    )
+    return (
+        "الخلاصة\n"
+        f"لا أستطيع تقديم إجابة قانونية موثوقة {branch_context} لأن المصادر المتاحة لا تكفي لبناء رد مستند إلى مرجع رسمي أو مستند مرفوع.\n\n"
+        "الأساس القانوني\n"
+        "تعذر العثور على مواد أو أحكام أو نصوص رسمية كافية تدعم إجابة دقيقة بدرجة تسمح بالاعتماد عليها.\n\n"
+        "المصادر\n"
+        "لا توجد مصادر موثوقة كافية يمكن الاستناد إليها في هذه الإجابة.\n\n"
+        "تنبيه\n"
+        f"{DISCLAIMER_TEXT}"
+    )
 
 
 def _ensure_legal_sections(answer: str) -> str:
@@ -117,18 +171,123 @@ def _ensure_legal_sections(answer: str) -> str:
     Returns:
         str: Normalized answer containing the required legal sections.
     """
-    sections = ["الخلاصة", "الأساس القانوني", "المصادر", "تنبيه"]
     normalized = answer.strip()
-    if all(section in normalized for section in sections):
-        if "ليس بديلاً عن استشارة" not in normalized and "لا يغني عن استشارة" not in normalized:
-            normalized += "\n\nتنبيه\nهذا الرد لأغراض معلوماتية عامة ولا يغني عن استشارة محام مرخص."
+    if all(section in normalized for section in LEGAL_RESPONSE_SECTIONS):
+        if DISCLAIMER_TEXT not in normalized:
+            normalized += f"\n\nتنبيه\n{DISCLAIMER_TEXT}"
         return normalized
 
     return (
         f"الخلاصة\n{normalized}\n\n"
-        "الأساس القانوني\nتعذر على النموذج تنسيق الأساس القانوني بالكامل، لكن الإجابة أعلاه مبنية على المصادر المرفقة.\n\n"
+        "الأساس القانوني\nتعذر على النموذج تنسيق الأساس القانوني بالكامل، لكن الإجابة أعلاه مبنية فقط على المصادر المرفقة.\n\n"
         "المصادر\nراجع الاستشهادات المدرجة في الرد والمصادر المرفقة.\n\n"
-        "تنبيه\nهذا الرد لأغراض معلوماتية عامة ولا يغني عن استشارة محام مرخص."
+        f"تنبيه\n{DISCLAIMER_TEXT}"
+    )
+
+
+def _validate_grounded_answer(answer: str, citations: list[dict], legal_branch: str) -> tuple[bool, list[str]]:
+    """Validate that the generated answer is grounded in the provided citations.
+
+    Args:
+        answer: Structured assistant answer after normalization.
+        citations: Serialized citations attached to the answer.
+        legal_branch: Normalized branch filter for the current turn.
+
+    Returns:
+        tuple[bool, list[str]]: Validation result and human-readable failure reasons.
+    """
+    reasons: list[str] = []
+    if not citations:
+        reasons.append("missing_sources")
+        return False, reasons
+
+    valid_indexes = {citation["index"] for citation in citations}
+    cited_indexes = [int(match.group(1)) for match in CITATION_MARKER_RE.finditer(answer)]
+    if not cited_indexes:
+        reasons.append("missing_citations")
+    invalid_indexes = sorted({index for index in cited_indexes if index not in valid_indexes})
+    if invalid_indexes:
+        reasons.append(f"invalid_citations:{','.join(str(index) for index in invalid_indexes)}")
+
+    for section_name in ("الخلاصة", "الأساس القانوني"):
+        section_body = _extract_section_body(answer, section_name)
+        if not section_body:
+            reasons.append(f"missing_section:{section_name}")
+            continue
+        if not CITATION_MARKER_RE.search(section_body):
+            reasons.append(f"uncited_section:{section_name}")
+
+    if "المصادر" not in answer:
+        reasons.append("missing_sources_section")
+    if DISCLAIMER_TEXT not in answer:
+        reasons.append("missing_disclaimer")
+
+    if legal_branch != "all":
+        mismatched = [
+            citation["index"]
+            for citation in citations
+            if citation.get("kind") == "document"
+            and citation.get("legal_branch")
+            and citation["legal_branch"] not in {legal_branch, "general"}
+        ]
+        if mismatched:
+            reasons.append(f"branch_mismatch:{','.join(str(index) for index in mismatched)}")
+
+    return not reasons, reasons
+
+
+def _build_grounded_fallback_response(query: str, citations: list[dict], legal_branch: str, reasons: list[str]) -> str:
+    """Build a deterministic grounded response when model output fails validation.
+
+    Args:
+        query: Raw user query.
+        citations: Serialized citations available for the answer.
+        legal_branch: Normalized branch filter for the current turn.
+        reasons: Validation failure reasons.
+
+    Returns:
+        str: Structured Arabic response grounded directly in the citations.
+    """
+    branch_context = (
+        f"في فرع {legal_branch_label(legal_branch)}"
+        if legal_branch != "all"
+        else "في النطاق القانوني المتاح"
+    )
+    top_citations = citations[: min(len(citations), 3)]
+    summary_points = [
+        f"- يتصل السؤال '{query}' بالمصادر المتاحة {branch_context}، لكن الصياغة التوليدية لم تستوف شروط الاستشهاد الصريح؛ لذلك أقدّم خلاصة حذرة مبنية مباشرة على المراجع التالية."
+    ]
+    legal_basis_points: list[str] = []
+    source_lines: list[str] = []
+
+    for citation in top_citations:
+        marker = citation["citation_marker"]
+        excerpt = str(citation.get("excerpt") or "").strip().replace("\n", " ")
+        excerpt = excerpt[:320].strip()
+        label_parts = [citation.get("citation_label") or citation.get("title") or marker]
+        if citation.get("article_number"):
+            label_parts.append(f"مادة {citation['article_number']}")
+        if citation.get("page"):
+            label_parts.append(f"صفحة {citation['page']}")
+        summary_points.append(f"- تشير {marker} إلى مرجع مباشر يمكن الرجوع إليه قبل تبني أي استنتاج نهائي.")
+        legal_basis_points.append(f"- {marker} {' | '.join(str(item) for item in label_parts if item)}: {excerpt}")
+        source_lines.append(
+            f"- {marker} {citation.get('citation_label') or citation.get('title') or 'مصدر'}"
+            + (f" - {citation['source_url']}" if citation.get("source_url") else "")
+        )
+
+    if not top_citations:
+        return _build_insufficient_evidence_answer(legal_branch)
+
+    reasons_text = "، ".join(reasons) if reasons else "تعذر اعتماد الصياغة المولدة كما هي"
+    return (
+        "الخلاصة\n"
+        + "\n".join(summary_points)
+        + "\n\nالأساس القانوني\n"
+        + "\n".join(legal_basis_points)
+        + "\n\nالمصادر\n"
+        + "\n".join(source_lines)
+        + f"\n\nتنبيه\nتم استخدام هذا الرد الاحتياطي لأن الإجابة المولدة آلياً لم تحقق شروط التوثيق الكامل ({reasons_text}). {DISCLAIMER_TEXT}"
     )
 
 
@@ -151,6 +310,7 @@ async def prepare_answer(
         final answer text, serialized citations, provider name, and model key.
     """
     config = app_settings or settings
+    legal_branch = normalize_branch_filter(body.legal_branch)
     conversation = get_or_create_conversation(db, body.conversation_id, body.message)
 
     selected_provider_name, selected_provider = provider_manager.resolve_generation_provider(
@@ -162,27 +322,32 @@ async def prepare_answer(
             db=db,
             query=body.message,
             provider_manager=provider_manager,
-            document_ids=body.document_ids,
+            legal_branch=legal_branch,
             app_settings=config,
         )
 
     web_sources: list[SourceEvidence] = []
     if body.retrieval_mode == "web":
-        web_sources = await retrieve_web_sources(db, body.message, provider_manager, config)
-    elif body.retrieval_mode == "hybrid":
-        if len(local_sources) < 3:
-            web_sources = await retrieve_web_sources(db, body.message, provider_manager, config)
+        web_sources = await retrieve_web_sources(
+            db=db,
+            query=body.message,
+            provider_manager=provider_manager,
+            legal_branch=legal_branch,
+            app_settings=config,
+        )
+    elif body.retrieval_mode == "hybrid" and len(local_sources) < 3:
+        web_sources = await retrieve_web_sources(
+            db=db,
+            query=body.message,
+            provider_manager=provider_manager,
+            legal_branch=legal_branch,
+            app_settings=config,
+        )
 
     ordered_sources = local_sources + web_sources
     serialized_sources = [_serialize_source(source, index) for index, source in enumerate(ordered_sources, start=1)]
     if not serialized_sources:
-        answer = (
-            "الخلاصة\nلا أستطيع تقديم إجابة موثوقة لأنني لم أجد أساساً كافياً في المستندات المرفوعة "
-            "أو في المواقع القانونية الرسمية المسموح بها.\n\n"
-            "الأساس القانوني\nلا توجد مواد أو أحكام كافية لبناء جواب قانوني دقيق.\n\n"
-            "المصادر\nلا توجد مصادر موثوقة كافية.\n\n"
-            "تنبيه\nهذا الرد لأغراض معلوماتية عامة ولا يغني عن استشارة محام مرخص."
-        )
+        answer = _build_insufficient_evidence_answer(legal_branch)
         return conversation, answer, [], selected_provider_name, body.model_key
 
     history_stmt = (
@@ -192,7 +357,7 @@ async def prepare_answer(
         .limit(12)
     )
     history = db.scalars(history_stmt).all()
-    system_prompt = _build_system_prompt(serialized_sources)
+    system_prompt = _build_system_prompt(serialized_sources, legal_branch)
     messages = [{"role": "system", "content": system_prompt}]
     for item in history:
         messages.append({"role": item.role, "content": item.content})
@@ -204,6 +369,9 @@ async def prepare_answer(
         temperature=0.1,
     )
     answer = _ensure_legal_sections(answer)
+    is_valid, reasons = _validate_grounded_answer(answer, serialized_sources, legal_branch)
+    if not is_valid:
+        answer = _build_grounded_fallback_response(body.message, serialized_sources, legal_branch, reasons)
     return conversation, answer, serialized_sources, selected_provider_name, body.model_key
 
 

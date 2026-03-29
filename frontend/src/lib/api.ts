@@ -31,7 +31,8 @@ const normalizeDocument = (item: any): DocumentSummary => ({
   page_count: item.page_count ?? item.pages ?? undefined,
   chunk_count: item.chunk_count ?? item.chunks ?? undefined,
   extraction_mode: item.extraction_mode ?? item.mode ?? undefined,
-  created_at: item.created_at ?? undefined
+  created_at: item.created_at ?? undefined,
+  legal_branch: item.legal_branch ?? undefined
 });
 
 export const readJson = async <T>(

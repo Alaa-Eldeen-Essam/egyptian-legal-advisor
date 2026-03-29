@@ -18,6 +18,7 @@ from app.models import Chunk, Document, WebCacheEntry
 from app.services.document_service import extract_text_from_payload
 from app.services.provider_client import ProviderManager
 from app.services.search_manager import SearchManager
+from app.utils.legal_branches import legal_branch_label, legal_branch_search_hint, normalize_branch_filter
 
 
 settings = get_settings()
@@ -45,6 +46,7 @@ class SourceEvidence:
         url: Canonical web URL for web sources.
         document_id: Uploaded-document id for local sources.
         score: Retrieval or lexical score when available.
+        legal_branch: Classified legal branch for the evidence.
     """
 
     kind: str
@@ -59,6 +61,7 @@ class SourceEvidence:
     url: str | None = None
     document_id: int | None = None
     score: float | None = None
+    legal_branch: str | None = None
 
     def to_message_citation(self) -> dict:
         """Convert evidence into the persisted message-citation schema.
@@ -81,6 +84,7 @@ class SourceEvidence:
             "source_url": self.url,
             "file_name": self.title if self.kind == "document" else None,
             "document_id": self.document_id,
+            "legal_branch": self.legal_branch,
         }
 
 
@@ -104,11 +108,12 @@ def _query_terms(query: str) -> list[str]:
     return [term for term in cleaned.split() if len(term) > 2]
 
 
-def _build_document_query(filters: dict[str, str | None], document_ids: list[int] | None) -> Select:
+def _build_document_query(filters: dict[str, str | None], legal_branch: str | None) -> Select:
     """Build the chunk query with exact metadata filters where possible."""
     stmt = select(Chunk, Document).join(Document, Chunk.document_id == Document.id)
-    if document_ids:
-        stmt = stmt.where(Chunk.document_id.in_(document_ids))
+    normalized_branch = normalize_branch_filter(legal_branch)
+    if normalized_branch != "all":
+        stmt = stmt.where(Chunk.legal_branch == normalized_branch)
     if filters["law_number"]:
         stmt = stmt.where(
             or_(Chunk.law_number == filters["law_number"], Chunk.text.ilike(f"%{filters['law_number']}%"))
@@ -128,7 +133,7 @@ def retrieve_local_sources(
     db: Session,
     query: str,
     provider_manager: ProviderManager,
-    document_ids: list[int] | None = None,
+    legal_branch: str | None = None,
     app_settings: Settings | None = None,
 ) -> list[SourceEvidence]:
     """Retrieve the strongest matching evidence from uploaded documents.
@@ -137,7 +142,7 @@ def retrieve_local_sources(
         db: Request-scoped database session.
         query: User query to retrieve evidence for.
         provider_manager: Provider resolver used for embeddings.
-        document_ids: Optional subset of uploaded documents to search.
+        legal_branch: Optional branch filter applied during retrieval.
         app_settings: Optional settings override used mainly in tests.
 
     Returns:
@@ -149,7 +154,7 @@ def retrieve_local_sources(
     query_embedding = embedding_provider.embed([query], model_key=None)[0]
     distance = Chunk.embedding.cosine_distance(query_embedding)
     stmt = (
-        _build_document_query(filters, document_ids)
+        _build_document_query(filters, legal_branch)
         .add_columns(distance.label("distance"))
         .order_by(distance)
         .limit(config.local_top_k)
@@ -157,7 +162,7 @@ def retrieve_local_sources(
     rows = db.execute(stmt).all()
     if not rows:
         fallback_stmt = (
-            _build_document_query(filters, document_ids)
+            _build_document_query(filters, legal_branch)
             .where(Chunk.text.ilike(f"%{query[:80]}%"))
             .order_by(desc(Chunk.id))
             .limit(config.local_top_k)
@@ -185,9 +190,26 @@ def retrieve_local_sources(
                 court=chunk.court,
                 document_id=document.id,
                 score=float(score) if score is not None else None,
+                legal_branch=chunk.legal_branch or document.legal_branch,
             )
         )
     return sources
+
+
+def build_web_search_query(query: str, legal_branch: str | None) -> str:
+    """Expand a web search query with the selected legal branch context.
+
+    Args:
+        query: Raw user query.
+        legal_branch: Requested branch filter.
+
+    Returns:
+        str: Branch-aware search query string.
+    """
+    normalized_branch = normalize_branch_filter(legal_branch)
+    if normalized_branch == "all":
+        return f"{query} {legal_branch_search_hint('all')}".strip()
+    return f"{query} {legal_branch_label(normalized_branch)} {legal_branch_search_hint(normalized_branch)}".strip()
 
 
 def _score_passage(query_terms: list[str], passage: str) -> float:
@@ -276,6 +298,7 @@ async def retrieve_web_sources(
     db: Session,
     query: str,
     provider_manager: ProviderManager,
+    legal_branch: str | None = None,
     app_settings: Settings | None = None,
 ) -> list[SourceEvidence]:
     """Search official web sources and return the best supporting passages.
@@ -284,6 +307,7 @@ async def retrieve_web_sources(
         db: Request-scoped database session.
         query: User query to search official sources for.
         provider_manager: Provider resolver used when PDFs require vision.
+        legal_branch: Optional branch filter applied during retrieval.
         app_settings: Optional settings override used mainly in tests.
 
     Returns:
@@ -291,7 +315,8 @@ async def retrieve_web_sources(
     """
     config = app_settings or settings
     manager = SearchManager(config)
-    search_results = await manager.search(query)
+    normalized_branch = normalize_branch_filter(legal_branch)
+    search_results = await manager.search(build_web_search_query(query, normalized_branch))
     query_terms = _query_terms(query)
     evidence: list[SourceEvidence] = []
 
@@ -324,6 +349,7 @@ async def retrieve_web_sources(
                 excerpt=best_passage[:900].strip(),
                 url=result.url,
                 score=score,
+                legal_branch=normalized_branch if normalized_branch != "all" else "general",
             )
         )
     return evidence

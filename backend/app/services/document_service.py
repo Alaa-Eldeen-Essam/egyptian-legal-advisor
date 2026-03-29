@@ -15,8 +15,10 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.models import Chunk, Document
+from app.prompts import render_vision_instruction
 from app.schemas import DocumentItem, DocumentUploadResponse
 from app.services.provider_client import ProviderManager
+from app.utils.legal_branches import classify_legal_branch
 
 
 settings = get_settings()
@@ -83,12 +85,7 @@ def _pdf_page_to_png_bytes(payload: bytes, page_index: int) -> bytes:
 
 def _vision_instruction(filename: str, page_number: int | None = None) -> str:
     """Build the Arabic extraction instruction passed to vision models."""
-    page_suffix = f" للصفحة {page_number}" if page_number else ""
-    return (
-        f"استخرج النص القانوني بدقة من المستند {filename}{page_suffix}. "
-        "لا تلخص ولا تعيد الصياغة. حافظ على أرقام المواد والعناوين والتقسيمات كما هي. "
-        "أعد نصاً عادياً منسقاً بأسطر واضحة."
-    )
+    return render_vision_instruction(filename, page_number)
 
 
 def extract_text_from_payload(
@@ -204,6 +201,7 @@ def _extract_metadata(text: str, title: str, page: int | None) -> dict:
         "court": court_match.group(1) if court_match else None,
         "decision_number": decision_match.group(1) if decision_match else None,
         "decision_date": date_match.group(1) if date_match else None,
+        "legal_branch": classify_legal_branch(title, text, court=court_match.group(1) if court_match else None),
         "source_kind": "upload",
     }
     return metadata
@@ -266,6 +264,7 @@ def list_documents(db: Session) -> list[DocumentItem]:
             mime_type=document.mime_type,
             source_kind=document.source_kind,
             source_url=document.source_url,
+            legal_branch=document.legal_branch,
             extraction_mode=document.extraction_mode,
             page_count=document.page_count,
             chunk_count=document.chunk_count,
@@ -340,16 +339,21 @@ def ingest_uploads(
         extraction_mode = "vision" if extracted.extraction_mode == "vision" else extraction_mode
         safe_name = f"{hashlib.sha1(payload).hexdigest()[:12]}_{_safe_filename(upload.filename)}"
         (upload_dir / safe_name).write_bytes(payload)
+        document_branch = classify_legal_branch(Path(upload.filename).stem, extracted.text)
 
         document = Document(
             filename=safe_name,
             title=Path(upload.filename).stem,
             mime_type=upload.content_type or "application/octet-stream",
             source_kind="upload",
+            legal_branch=document_branch,
             extraction_mode=extracted.extraction_mode,
             page_count=extracted.page_count,
             chunk_count=0,
-            metadata_json={"original_filename": upload.filename},
+            metadata_json={
+                "original_filename": upload.filename,
+                "legal_branch": document_branch,
+            },
         )
         db.add(document)
         db.flush()
@@ -369,6 +373,7 @@ def ingest_uploads(
                 text=chunk_payload["text"],
                 embedding=embedding,
                 page=metadata.get("page"),
+                legal_branch=metadata.get("legal_branch") or document_branch,
                 article_number=metadata.get("article_number"),
                 law_number=metadata.get("law_number"),
                 law_year=metadata.get("law_year"),

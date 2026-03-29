@@ -15,11 +15,13 @@ Single-page React + FastAPI MVP for Egyptian legal chat with:
 2. Create the Python env:
    `conda env create -f environment.yml`
 3. Copy [backend/.env.example](/D:/Personal/legal_advisor/backend/.env.example) to `backend/.env` and fill provider keys/models.
-4. Install frontend deps:
+4. Apply database migrations:
+   `alembic upgrade head`
+5. Install frontend deps:
    `cd frontend && npm install`
-5. Run backend:
+6. Run backend:
    `C:\Users\Alaa_Eldeen\miniconda3\envs\legal_advisor_py311\python.exe -m uvicorn app.main:app --reload --app-dir backend`
-6. Run frontend:
+7. Run frontend:
    `cd frontend && npm run dev`
 
 The bundled pgvector container binds to `127.0.0.1:5433` to avoid conflicts with any local PostgreSQL instance already using `5432`.

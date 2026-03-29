@@ -1,5 +1,16 @@
 export type RetrievalMode = 'hybrid' | 'documents' | 'web';
 export type ProviderChoice = 'auto' | 'mistral' | 'gemini';
+export type LegalBranchChoice =
+  | 'all'
+  | 'general'
+  | 'family'
+  | 'criminal_felony'
+  | 'criminal_misdemeanor'
+  | 'civil'
+  | 'commercial'
+  | 'labor'
+  | 'administrative'
+  | 'constitutional';
 
 export interface ConversationSummary {
   conversation_id: number;
@@ -30,6 +41,7 @@ export interface SourceItem {
   decision_date?: string;
   excerpt?: string;
   score?: number;
+  legal_branch?: LegalBranchChoice;
 }
 
 export interface DocumentSummary {
@@ -40,4 +52,5 @@ export interface DocumentSummary {
   chunk_count?: number;
   extraction_mode?: string;
   created_at?: string;
+  legal_branch?: LegalBranchChoice;
 }

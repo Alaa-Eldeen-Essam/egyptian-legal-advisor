@@ -6,6 +6,18 @@ from pydantic import BaseModel, ConfigDict, Field
 
 ProviderLiteral = Literal["auto", "mistral", "gemini"]
 RetrievalModeLiteral = Literal["hybrid", "documents", "web"]
+LegalBranchLiteral = Literal[
+    "all",
+    "general",
+    "family",
+    "criminal_felony",
+    "criminal_misdemeanor",
+    "civil",
+    "commercial",
+    "labor",
+    "administrative",
+    "constitutional",
+]
 
 
 class ChatStreamRequest(BaseModel):
@@ -18,7 +30,7 @@ class ChatStreamRequest(BaseModel):
         retrieval_mode: Evidence strategy to use before generation.
         provider: Generation provider to use, or ``auto`` to defer to config.
         model_key: Optional explicit model override for the chosen provider.
-        document_ids: Optional subset of uploaded documents to search.
+        legal_branch: Optional branch filter applied during retrieval.
     """
 
     model_config = ConfigDict(protected_namespaces=())
@@ -28,7 +40,7 @@ class ChatStreamRequest(BaseModel):
     retrieval_mode: RetrievalModeLiteral = "hybrid"
     provider: ProviderLiteral = "auto"
     model_key: str | None = None
-    document_ids: list[int] | None = None
+    legal_branch: LegalBranchLiteral = "all"
 
 
 class ConversationUpdateRequest(BaseModel):
@@ -56,6 +68,7 @@ class SourceItem(BaseModel):
         court: Court name when the source is case law.
         url: Canonical URL for web citations.
         document_id: Internal uploaded-document identifier when relevant.
+        legal_branch: Classified legal branch for the cited source.
     """
 
     kind: Literal["document", "web"]
@@ -69,6 +82,7 @@ class SourceItem(BaseModel):
     court: str | None = None
     url: str | None = None
     document_id: int | None = None
+    legal_branch: str | None = None
 
 
 class ConversationSummary(BaseModel):
@@ -143,6 +157,7 @@ class DocumentItem(BaseModel):
         mime_type: Uploaded content type.
         source_kind: Source category, such as ``upload``.
         source_url: Canonical URL when the source came from the web.
+        legal_branch: Classified legal branch for the uploaded document.
         extraction_mode: Whether text came from native parsing or model vision.
         page_count: Number of pages processed for the document.
         chunk_count: Number of indexed chunks produced from the document.
@@ -155,6 +170,7 @@ class DocumentItem(BaseModel):
     mime_type: str
     source_kind: str
     source_url: str | None
+    legal_branch: str
     extraction_mode: str
     page_count: int
     chunk_count: int

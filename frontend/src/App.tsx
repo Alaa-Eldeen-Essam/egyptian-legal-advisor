@@ -1,8 +1,29 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './lib/api';
-import { ChatMessage, ConversationSummary, DocumentSummary, ProviderChoice, RetrievalMode, SourceItem } from './types';
+import {
+  ChatMessage,
+  ConversationSummary,
+  DocumentSummary,
+  LegalBranchChoice,
+  ProviderChoice,
+  RetrievalMode,
+  SourceItem
+} from './types';
 
 const EMPTY_TITLE = 'محادثة جديدة';
+
+const LEGAL_BRANCH_OPTIONS: Array<{ value: LegalBranchChoice; label: string }> = [
+  { value: 'all', label: 'جميع الفروع' },
+  { value: 'general', label: 'عام' },
+  { value: 'family', label: 'محكمة الأسرة' },
+  { value: 'criminal_felony', label: 'جنايات' },
+  { value: 'criminal_misdemeanor', label: 'جنح' },
+  { value: 'civil', label: 'مدني' },
+  { value: 'commercial', label: 'تجاري' },
+  { value: 'labor', label: 'عمال' },
+  { value: 'administrative', label: 'مجلس الدولة' },
+  { value: 'constitutional', label: 'دستوري' }
+];
 
 const formatDate = (value?: string) => {
   if (!value) return '';
@@ -15,6 +36,19 @@ const formatDate = (value?: string) => {
 
 const makeId = () => `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
+const legalBranchLabel = (branch?: string) =>
+  LEGAL_BRANCH_OPTIONS.find(option => option.value === branch)?.label ?? 'عام';
+
+const retrievalModeHint = (mode: RetrievalMode) => {
+  if (mode === 'documents') {
+    return 'الوضع المحلي: يعتمد فقط على المستندات المرفوعة.';
+  }
+  if (mode === 'web') {
+    return 'وضع الويب: يعتمد على المواقع القانونية الرسمية المسموح بها.';
+  }
+  return 'الوضع الهجين: يفحص المستندات أولاً ثم يعود إلى المصادر الرسمية عند الحاجة.';
+};
+
 const SourceCard = ({ source }: { source: SourceItem }) => {
   const label = source.source_type === 'web' ? 'ويب' : 'مستند';
   return (
@@ -23,8 +57,9 @@ const SourceCard = ({ source }: { source: SourceItem }) => {
         <div className="badge">{label}</div>
         <strong>{source.title || source.file_name || 'مصدر'}</strong>
         <span className="muted">
-          {source.law_number ? `قانون ${source.law_number} ` : ''}
-          {source.article_number ? `مادة ${source.article_number}` : ''}
+          {source.legal_branch ? `${legalBranchLabel(source.legal_branch)} • ` : ''}
+          {source.law_number ? `قانون ${source.law_number}` : ''}
+          {source.article_number ? ` • مادة ${source.article_number}` : ''}
           {source.court ? ` • ${source.court}` : ''}
           {source.page ? ` • صفحة ${source.page}` : ''}
         </span>
@@ -47,6 +82,7 @@ export default function App() {
   const [composerValue, setComposerValue] = useState('');
   const [provider, setProvider] = useState<ProviderChoice>('auto');
   const [retrievalMode, setRetrievalMode] = useState<RetrievalMode>('hybrid');
+  const [legalBranch, setLegalBranch] = useState<LegalBranchChoice>('all');
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showUpload, setShowUpload] = useState(false);
@@ -153,7 +189,7 @@ export default function App() {
           conversation_id: activeConversationId ?? undefined,
           retrieval_mode: retrievalMode,
           provider,
-          document_ids: documents.map(doc => doc.document_id)
+          legal_branch: legalBranch
         },
         delta => {
           setMessages(prev =>
@@ -246,7 +282,8 @@ export default function App() {
         <div className="brand">
           <h1>المستشار القانوني المصري</h1>
           <p>
-            واجهة محادثة عربية أولاً للبحث في المستندات القانونية والرجوع إلى المصادر الرسمية فقط.
+            واجهة محادثة عربية أولاً تعتمد على المستندات القانونية المرفوعة والمواقع الرسمية
+            فقط.
           </p>
         </div>
 
@@ -306,6 +343,7 @@ export default function App() {
                   {doc.page_count ? `${doc.page_count} صفحة` : 'بدون صفحات'}
                   {doc.chunk_count ? ` • ${doc.chunk_count} أجزاء` : ''}
                   {doc.extraction_mode ? ` • ${doc.extraction_mode}` : ''}
+                  {doc.legal_branch ? ` • ${legalBranchLabel(doc.legal_branch)}` : ''}
                 </span>
                 <div className="controls" style={{ marginTop: 10 }}>
                   <button className="ghost-button" type="button" onClick={() => deleteDocument(doc.document_id)}>
@@ -326,11 +364,8 @@ export default function App() {
           <div>
             <h2>{activeConversation?.title || EMPTY_TITLE}</h2>
             <p className="hint">
-              {retrievalMode === 'hybrid'
-                ? 'الوضع الهجين: المستندات المحلية ثم المصادر الرسمية على الويب.'
-                : retrievalMode === 'documents'
-                ? 'الوضع المحلي: يعتمد فقط على المستندات المرفوعة.'
-                : 'الوضع الويب: يعتمد على المصادر الرسمية المسموح بها.'}
+              {retrievalModeHint(retrievalMode)}
+              {` • الفرع الحالي: ${legalBranchLabel(legalBranch)}`}
             </p>
           </div>
           <div className="toolbar">
@@ -385,6 +420,13 @@ export default function App() {
                     <option value="documents">Documents</option>
                     <option value="web">Web</option>
                   </select>
+                  <select className="control" value={legalBranch} onChange={e => setLegalBranch(e.target.value as LegalBranchChoice)}>
+                    {LEGAL_BRANCH_OPTIONS.map(option => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <button className="send-button" type="button" onClick={() => void submitMessage()} disabled={isSending}>
                   {isSending ? 'جارٍ الإرسال...' : 'إرسال'}
@@ -411,7 +453,8 @@ export default function App() {
               </div>
             ) : (
               <div className="empty-state">
-                ستظهر هنا المصادر التي استُخدمت في آخر إجابة، مع اسم المستند أو الرابط ورقم الصفحة أو المادة.
+                ستظهر هنا المصادر المستخدمة في آخر إجابة، مع اسم المستند أو الرابط والصفحة أو المادة
+                عند توفرها.
               </div>
             )}
           </aside>
@@ -424,7 +467,7 @@ export default function App() {
             <div className="panel-header">
               <h3>رفع مستندات</h3>
               <button className="icon-button" type="button" onClick={() => setShowUpload(false)}>
-                ×
+                x
               </button>
             </div>
             <div className="dropzone">
@@ -447,7 +490,7 @@ export default function App() {
               </div>
             </div>
             <div className="composer-actions">
-              <span className="muted">سيتم الفهرسة تلقائياً بعد الرفع.</span>
+              <span className="muted">سيتم تصنيف الفرع القانوني وفهرسة المستند تلقائياً بعد الرفع.</span>
               <button className="send-button" type="button" disabled={!selectedFiles.length || uploadBusy} onClick={() => void uploadSelectedFiles()}>
                 {uploadBusy ? 'جارٍ الرفع...' : 'رفع'}
               </button>
@@ -462,7 +505,7 @@ export default function App() {
             <div className="panel-header">
               <h3>إعادة تسمية المحادثة</h3>
               <button className="icon-button" type="button" onClick={() => setRenameTarget(null)}>
-                ×
+                x
               </button>
             </div>
             <div className="form-grid">
