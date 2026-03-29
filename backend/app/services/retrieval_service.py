@@ -108,6 +108,25 @@ def _query_terms(query: str) -> list[str]:
     return [term for term in cleaned.split() if len(term) > 2]
 
 
+def _semantic_similarity(distance: float | None) -> float:
+    """Convert a vector distance into a higher-is-better similarity score."""
+    if distance is None:
+        return 0.0
+    safe_distance = max(float(distance), 0.0)
+    return 1.0 / (1.0 + safe_distance)
+
+
+def _local_dedupe_key(source: "SourceEvidence") -> tuple[str, str | None, int | None, str]:
+    """Return a stable dedupe key for local evidence candidates."""
+    normalized_excerpt = re.sub(r"\s+", " ", source.excerpt or "").strip()[:180]
+    return (
+        source.title,
+        source.article_number,
+        source.page,
+        normalized_excerpt,
+    )
+
+
 def _build_document_query(filters: dict[str, str | None], legal_branch: str | None) -> Select:
     """Build the chunk query with exact metadata filters where possible."""
     stmt = select(Chunk, Document).join(Document, Chunk.document_id == Document.id)
@@ -150,6 +169,7 @@ def retrieve_local_sources(
     """
     config = app_settings or settings
     filters = _extract_filters(query)
+    query_terms = _query_terms(query)
     _, embedding_provider = provider_manager.get_embedding_provider()
     query_embedding = embedding_provider.embed([query], model_key=None)[0]
     distance = Chunk.embedding.cosine_distance(query_embedding)
@@ -169,7 +189,7 @@ def retrieve_local_sources(
         )
         rows = [(chunk, document, None) for chunk, document in db.execute(fallback_stmt).all()]
 
-    sources: list[SourceEvidence] = []
+    ranked_sources: list[tuple[float, SourceEvidence]] = []
     for chunk, document, score in rows:
         metadata = chunk.metadata_json or {}
         label_bits = [document.title]
@@ -177,23 +197,45 @@ def retrieve_local_sources(
             label_bits.append(f"مادة {metadata['article_number']}")
         elif chunk.page:
             label_bits.append(f"ص {chunk.page}")
-        sources.append(
-            SourceEvidence(
-                kind="document",
-                title=document.title,
-                citation_label=" - ".join(label_bits),
-                excerpt=chunk.text[:700].strip(),
-                page=chunk.page,
-                article_number=chunk.article_number,
-                law_number=chunk.law_number,
-                law_year=chunk.law_year,
-                court=chunk.court,
-                document_id=document.id,
-                score=float(score) if score is not None else None,
-                legal_branch=chunk.legal_branch or document.legal_branch,
-            )
+        source = SourceEvidence(
+            kind="document",
+            title=document.title,
+            citation_label=" - ".join(label_bits),
+            excerpt=chunk.text[:700].strip(),
+            page=chunk.page,
+            article_number=chunk.article_number,
+            law_number=chunk.law_number,
+            law_year=chunk.law_year,
+            court=chunk.court,
+            document_id=document.id,
+            score=float(score) if score is not None else None,
+            legal_branch=chunk.legal_branch or document.legal_branch,
         )
-    return sources
+        lexical_score = _score_passage(query_terms, source.excerpt)
+        article_boost = 0.35 if source.article_number and filters.get("article_number") == source.article_number else 0.0
+        law_boost = 0.25 if source.law_number and filters.get("law_number") == source.law_number else 0.0
+        exact_query_boost = 0.6 if query.strip() and query.strip() in source.excerpt else 0.0
+        combined_score = (
+            lexical_score * 2.0
+            + _semantic_similarity(source.score)
+            + article_boost
+            + law_boost
+            + exact_query_boost
+        )
+        ranked_sources.append((combined_score, source))
+
+    ranked_sources.sort(key=lambda item: item[0], reverse=True)
+    deduped_sources: list[SourceEvidence] = []
+    seen_keys: set[tuple[str, str | None, int | None, str]] = set()
+    for _, source in ranked_sources:
+        key = _local_dedupe_key(source)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        deduped_sources.append(source)
+        if len(deduped_sources) >= config.local_top_k:
+            break
+    return deduped_sources
 
 
 def build_web_search_query(query: str, legal_branch: str | None) -> str:

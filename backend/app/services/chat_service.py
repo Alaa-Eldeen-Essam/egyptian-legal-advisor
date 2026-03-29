@@ -104,6 +104,64 @@ def _answer_contract(citations: list[dict]) -> str:
     )
 
 
+def _build_generation_user_prompt(query: str, legal_branch: str, citations: list[dict]) -> str:
+    """Build the final user prompt that requests a contract-compliant answer.
+
+    Args:
+        query: Raw user legal question.
+        legal_branch: Normalized branch filter for the current turn.
+        citations: Serialized citations available for the answer.
+
+    Returns:
+        str: User-facing generation prompt appended after the evidence prompt.
+    """
+    markers = ", ".join(citation["citation_marker"] for citation in citations[:8]) or "[1]"
+    branch_label = legal_branch_label(legal_branch) if legal_branch != "all" else "جميع الفروع القانونية"
+    return (
+        f"السؤال القانوني: {query}\n"
+        f"الفرع القانوني المطلوب: {branch_label}\n"
+        f"الاستشهادات المسموح بها فقط: {markers}\n"
+        "تحقق داخلياً قبل الإرسال النهائي من الشروط الآتية:\n"
+        "1. الأقسام الأربعة موجودة بالترتيب: الخلاصة، الأساس القانوني، المصادر، تنبيه.\n"
+        "2. كل سطر في الخلاصة والأساس القانوني ينتهي باستشهاد صحيح من القائمة المتاحة.\n"
+        "3. قسم المصادر يذكر فقط الاستشهادات المستخدمة فعلاً في الرد.\n"
+        "4. لا تكرر أسماء الأقسام داخل جسم الأقسام، ولا تستخدم Markdown أو عناوين إضافية.\n"
+        "أعط الرد النهائي فقط."
+    )
+
+
+def _build_contract_example_messages() -> list[dict]:
+    """Return a compact few-shot example that demonstrates the required format.
+
+    Returns:
+        list[dict]: Example user and assistant messages used to anchor structure.
+    """
+    return [
+        {
+            "role": "user",
+            "content": (
+                "السؤال القانوني: من المحكمة المختصة بدعوى نفقة؟\n"
+                "الفرع القانوني المطلوب: محكمة الأسرة\n"
+                "الاستشهادات المسموح بها فقط: [1]\n"
+                "أعط الرد النهائي فقط."
+            ),
+        },
+        {
+            "role": "assistant",
+            "content": (
+                "الخلاصة\n"
+                "- تختص محكمة الأسرة بنظر دعوى النفقة [1].\n\n"
+                "الأساس القانوني\n"
+                "- ينص المصدر المعروض على اختصاص محكمة الأسرة بدعاوى النفقة [1].\n\n"
+                "المصادر\n"
+                "- [1] مثال لمصدر قانوني\n\n"
+                "تنبيه\n"
+                f"{DISCLAIMER_TEXT}"
+            ),
+        },
+    ]
+
+
 def _build_sources_block(sources: list[dict]) -> str:
     """Format serialized sources into a structured evidence block.
 
@@ -679,9 +737,15 @@ async def prepare_answer(
     history = db.scalars(history_stmt).all()
     system_prompt = _build_system_prompt(serialized_sources, legal_branch)
     messages = [{"role": "system", "content": system_prompt}]
+    messages.extend(_build_contract_example_messages())
     for item in history:
         messages.append({"role": item.role, "content": item.content})
-    messages.append({"role": "user", "content": body.message})
+    messages.append(
+        {
+            "role": "user",
+            "content": _build_generation_user_prompt(body.message, legal_branch, serialized_sources),
+        }
+    )
 
     answer = selected_provider.generate(
         messages=messages,

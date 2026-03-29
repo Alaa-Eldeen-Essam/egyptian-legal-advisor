@@ -422,6 +422,7 @@ class _GeminiProviderClient(_BaseProviderClient):
         """Convert OpenAI-style message content into Gemini parts."""
         content = message.get("content")
         role = (message.get("role") or "user").strip().lower()
+        gemini_role = "user" if role == "system" else "model" if role == "assistant" else role
         parts: list[dict[str, Any]] = []
         if isinstance(content, list):
             for part in content:
@@ -452,7 +453,7 @@ class _GeminiProviderClient(_BaseProviderClient):
                 parts.append({"text": text})
         if not parts:
             parts.append({"text": ""})
-        return [{"role": "user" if role == "system" else role, "parts": parts}]
+        return [{"role": gemini_role, "parts": parts}]
 
     def _messages_to_request(self, messages: list[dict]) -> tuple[str | None, list[dict[str, Any]]]:
         """Convert chat messages into Gemini request content and instructions."""

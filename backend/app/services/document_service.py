@@ -367,13 +367,20 @@ def ingest_uploads(
         embeddings = embedding_provider.embed([item["text"] for item in chunk_payloads], model_key=None)
         for index, (chunk_payload, embedding) in enumerate(zip(chunk_payloads, embeddings, strict=False)):
             metadata = chunk_payload["metadata"]
+            chunk_branch = document_branch if document_branch != "general" else (metadata.get("legal_branch") or "general")
+            if metadata.get("legal_branch") != chunk_branch:
+                metadata = {
+                    **metadata,
+                    "chunk_legal_branch": metadata.get("legal_branch"),
+                    "legal_branch": chunk_branch,
+                }
             chunk = Chunk(
                 document_id=document.id,
                 chunk_index=index,
                 text=chunk_payload["text"],
                 embedding=embedding,
                 page=metadata.get("page"),
-                legal_branch=metadata.get("legal_branch") or document_branch,
+                legal_branch=chunk_branch,
                 article_number=metadata.get("article_number"),
                 law_number=metadata.get("law_number"),
                 law_year=metadata.get("law_year"),

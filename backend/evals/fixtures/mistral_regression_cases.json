@@ -1,0 +1,57 @@
+{
+  "provider": "mistral",
+  "cases": [
+    {
+      "case_id": "family_support",
+      "legal_branch": "family",
+      "retrieval_mode": "documents",
+      "question": "ما المحكمة المختصة بدعوى النفقة الزوجية؟",
+      "must_include_any": ["محكمة الأسرة"],
+      "documents": [
+        {
+          "filename": "family_support.txt",
+          "content": "قانون الأحوال الشخصية المصري\nمادة 1\nتختص محكمة الأسرة بنظر دعاوى النفقة الزوجية والحضانة والرؤية.\nمادة 2\nيجوز للزوجة المطالبة بالنفقة عند امتناع الزوج عن الإنفاق وفقاً للأحكام القانونية المنظمة."
+        }
+      ]
+    },
+    {
+      "case_id": "labor_termination",
+      "legal_branch": "labor",
+      "retrieval_mode": "documents",
+      "question": "ما حق العامل إذا تم فصله تعسفياً؟",
+      "must_include_any": ["فصل", "تعويض", "العامل"],
+      "documents": [
+        {
+          "filename": "labor_termination.txt",
+          "content": "قانون العمل المصري\nمادة 1\nإذا ثبت الفصل التعسفي استحق العامل تعويضاً مناسباً وفقاً لما تقرره المحكمة المختصة.\nمادة 2\nيلتزم صاحب العمل بأداء المستحقات المالية للعامل عند انتهاء علاقة العمل."
+        }
+      ]
+    },
+    {
+      "case_id": "civil_lease",
+      "legal_branch": "civil",
+      "retrieval_mode": "documents",
+      "question": "هل يجوز للمؤجر طلب إخلاء العين عند انتهاء مدة الإيجار؟",
+      "must_include_any": ["إخلاء", "انتهاء مدة الإيجار", "المؤجر"],
+      "documents": [
+        {
+          "filename": "civil_lease.txt",
+          "content": "عقد إيجار ومدني\nمادة 1\nينتهي عقد الإيجار بانتهاء المدة المحددة فيه ما لم يتفق الطرفان على التجديد.\nمادة 2\nيجوز للمؤجر طلب الإخلاء عند انتهاء مدة الإيجار إذا لم يوجد سند قانوني للاستمرار في شغل العين."
+        }
+      ]
+    },
+    {
+      "case_id": "administrative_decision",
+      "legal_branch": "administrative",
+      "retrieval_mode": "documents",
+      "question": "أين يطعن على القرار الإداري غير المشروع؟",
+      "must_include_any": ["مجلس الدولة", "القرار الإداري", "إلغاء"],
+      "documents": [
+        {
+          "filename": "administrative_decision.txt",
+          "content": "القانون الإداري المصري\nمادة 1\nيختص مجلس الدولة بنظر طلبات إلغاء القرارات الإدارية النهائية.\nمادة 2\nيجوز لصاحب الشأن الطعن على القرار الإداري غير المشروع أمام محكمة القضاء الإداري وفقاً للقواعد المقررة."
+        }
+      ]
+    }
+  ]
+}
