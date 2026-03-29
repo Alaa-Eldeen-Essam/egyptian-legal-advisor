@@ -13,6 +13,7 @@ from app.services.search_providers.base import SearchResult
 
 
 def _parse_backend_order(raw: str | None) -> list[str]:
+    """Parse the configured search backend order into a normalized list."""
     if not raw:
         return ["serper", "bing", "duckduckgo"]
     parts = [part.strip().lower() for part in raw.replace(",", "|").split("|")]
@@ -21,6 +22,7 @@ def _parse_backend_order(raw: str | None) -> list[str]:
 
 
 def _normalize_domains(values: Any) -> list[str]:
+    """Normalize configured domain allowlists into lowercase hostnames."""
     if values is None:
         return []
     if isinstance(values, str):
@@ -32,10 +34,12 @@ def _normalize_domains(values: Any) -> list[str]:
 
 
 def _host_matches(domain: str, allowed_domain: str) -> bool:
+    """Return whether a result host matches an allowlisted domain or subdomain."""
     return domain == allowed_domain or domain.endswith(f".{allowed_domain}")
 
 
 def _strip_html(value: str) -> str:
+    """Remove HTML tags and collapse whitespace in text snippets."""
     value = re.sub(r"<[^>]+>", " ", value or "")
     value = html_lib.unescape(value)
     value = re.sub(r"\s+", " ", value).strip()
@@ -43,6 +47,7 @@ def _strip_html(value: str) -> str:
 
 
 def _parse_date(value: str | None) -> datetime | None:
+    """Parse dates returned by search providers into timezone-aware datetimes."""
     if not value:
         return None
     raw = value.strip()
@@ -64,6 +69,7 @@ def _parse_date(value: str | None) -> datetime | None:
 
 
 def _request_json(url: str, *, headers: dict[str, str] | None = None, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Perform a simple JSON HTTP request using the standard library."""
     request = Request(
         url,
         data=None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -82,6 +88,7 @@ def _request_json(url: str, *, headers: dict[str, str] | None = None, body: dict
 
 
 def _request_text(url: str, *, headers: dict[str, str] | None = None) -> str:
+    """Perform a simple text HTTP GET request using the standard library."""
     request = Request(url, headers=headers or {}, method="GET")
     try:
         with urlopen(request, timeout=20.0) as response:
@@ -94,7 +101,10 @@ def _request_text(url: str, *, headers: dict[str, str] | None = None) -> str:
 
 
 class SearchManager:
+    """Search trusted legal websites using a backend fallback chain."""
+
     def __init__(self, settings: Any) -> None:
+        """Initialize the search manager from application settings."""
         self.settings = settings
         self.allowed_domains = _normalize_domains(
             getattr(settings, "allowed_domains", None)
@@ -116,12 +126,14 @@ class SearchManager:
         self.duckduckgo_api_url = getattr(settings, "duckduckgo_api_url", "https://html.duckduckgo.com/html/")
 
     def _allowed_result(self, result: SearchResult) -> bool:
+        """Return whether a search result is inside the allowlisted domains."""
         domain = urlparse(result.url or "").netloc.lower()
         if not domain:
             return False
         return any(_host_matches(domain, allowed) for allowed in self.allowed_domains)
 
     def _filter_results(self, results: list[SearchResult]) -> list[SearchResult]:
+        """Filter out disallowed domains and duplicate URLs."""
         seen_urls: set[str] = set()
         filtered: list[SearchResult] = []
         for result in results:
@@ -135,6 +147,7 @@ class SearchManager:
         return filtered
 
     def _search_serper(self, query: str) -> list[SearchResult]:
+        """Search via Serper when an API key is configured."""
         if not self.serper_api_key:
             return []
         data = _request_json(
@@ -156,6 +169,7 @@ class SearchManager:
         return results
 
     def _search_bing(self, query: str) -> list[SearchResult]:
+        """Search via Bing when an API key is configured."""
         if not self.bing_api_key:
             return []
         url = f"{self.bing_api_url}?{urlencode({'q': query, 'count': self.search_max_results})}"
@@ -174,6 +188,7 @@ class SearchManager:
         return results
 
     def _search_duckduckgo(self, query: str) -> list[SearchResult]:
+        """Search DuckDuckGo HTML results as the last discovery fallback."""
         html = _request_text(
             f"{self.duckduckgo_api_url}?{urlencode({'q': query})}",
             headers={"User-Agent": "Mozilla/5.0"},
@@ -205,6 +220,7 @@ class SearchManager:
         return results
 
     async def search(self, query: str) -> list[SearchResult]:
+        """Search backends in order and return the first filtered result set."""
         query = (query or "").strip()
         if not query:
             return []
@@ -225,4 +241,3 @@ class SearchManager:
                 return filtered
 
         return []
-

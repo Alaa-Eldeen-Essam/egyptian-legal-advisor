@@ -11,6 +11,8 @@ from typing import Any, Iterable
 
 @dataclass
 class VisionExtractionResult:
+    """Structured text extracted from one or more images by a model."""
+
     provider: str
     model_key: str | None
     text: str
@@ -19,16 +21,19 @@ class VisionExtractionResult:
 
 
 class SupportedProviderError(ValueError):
-    pass
+    """Raised when a provider is unsupported or misconfigured."""
 
 
 class _BaseProviderClient:
+    """Minimal interface shared by generation, embedding, and vision providers."""
+
     def generate(
         self,
         messages: list[dict],
         model_key: str | None = None,
         temperature: float = 0.1,
     ) -> str:
+        """Generate a chat response for the given messages."""
         raise NotImplementedError
 
     def embed(
@@ -36,6 +41,7 @@ class _BaseProviderClient:
         texts: list[str],
         model_key: str | None = None,
     ) -> list[list[float]]:
+        """Return embedding vectors for the supplied texts."""
         raise NotImplementedError
 
     def extract_text_from_images(
@@ -44,10 +50,16 @@ class _BaseProviderClient:
         instruction: str,
         model_key: str | None = None,
     ) -> VisionExtractionResult:
+        """Extract text from images using a vision-capable model."""
+        raise NotImplementedError
+
+    def supports_vision(self) -> bool:
+        """Return whether this client can accept image inputs."""
         raise NotImplementedError
 
 
 def _compact_text(value: Any) -> str:
+    """Flatten provider-specific content payloads into plain text."""
     if isinstance(value, str):
         return value.strip()
     if isinstance(value, list):
@@ -73,6 +85,7 @@ def _compact_text(value: Any) -> str:
 
 
 def _image_mime(image: bytes) -> str:
+    """Infer an image MIME type from magic bytes."""
     if image.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
     if image.startswith(b"\xff\xd8\xff"):
@@ -92,6 +105,7 @@ def _image_mime(image: bytes) -> str:
 
 
 def _join_unique(values: Iterable[str]) -> str:
+    """Join unique non-empty strings while preserving order."""
     seen: set[str] = set()
     ordered: list[str] = []
     for value in values:
@@ -104,6 +118,7 @@ def _join_unique(values: Iterable[str]) -> str:
 
 
 def _normalize_model(model_key: str | None, fallback: str | None) -> str:
+    """Resolve the effective model name or raise when none is configured."""
     model = (model_key or fallback or "").strip()
     if not model:
         raise SupportedProviderError("No model is configured for this provider.")
@@ -111,6 +126,8 @@ def _normalize_model(model_key: str | None, fallback: str | None) -> str:
 
 
 class _OpenAIStyleProviderClient(_BaseProviderClient):
+    """Client for providers that implement the OpenAI-compatible schema."""
+
     def __init__(
         self,
         *,
@@ -122,6 +139,7 @@ class _OpenAIStyleProviderClient(_BaseProviderClient):
         vision_model: str | None,
         default_temperature: float = 0.1,
     ) -> None:
+        """Store provider credentials and model defaults."""
         self.provider_name = provider_name
         self.api_key = api_key or ""
         self.api_url = api_url.rstrip("/")
@@ -131,12 +149,14 @@ class _OpenAIStyleProviderClient(_BaseProviderClient):
         self.default_temperature = default_temperature
 
     def _headers(self) -> dict[str, str]:
+        """Build provider request headers."""
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
 
     def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """POST a JSON payload to an OpenAI-compatible endpoint."""
         url = f"{self.api_url}{path}"
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         request = Request(url, data=body, headers=self._headers(), method="POST")
@@ -157,6 +177,7 @@ class _OpenAIStyleProviderClient(_BaseProviderClient):
         return json.loads(raw)
 
     def _extract_chat_content(self, data: dict[str, Any]) -> str:
+        """Extract plain text from a chat-completions style response."""
         choices = data.get("choices") or []
         if choices:
             first = choices[0] or {}
@@ -174,6 +195,7 @@ class _OpenAIStyleProviderClient(_BaseProviderClient):
         return json.dumps(data, ensure_ascii=False)
 
     def _extract_embedding_vectors(self, data: dict[str, Any]) -> list[list[float]]:
+        """Extract embeddings from provider response payloads."""
         vectors: list[list[float]] = []
         for item in data.get("data") or data.get("embeddings") or []:
             if isinstance(item, dict):
@@ -196,6 +218,7 @@ class _OpenAIStyleProviderClient(_BaseProviderClient):
         model_key: str | None = None,
         temperature: float = 0.1,
     ) -> str:
+        """Generate a response using the configured chat-completions endpoint."""
         model = _normalize_model(model_key, self.chat_model)
         payload = {
             "model": model,
@@ -210,6 +233,7 @@ class _OpenAIStyleProviderClient(_BaseProviderClient):
         texts: list[str],
         model_key: str | None = None,
     ) -> list[list[float]]:
+        """Embed text using the provider's embeddings endpoint."""
         model = _normalize_model(model_key, self.embedding_model)
         payload = {"model": model, "input": texts}
         data = self._post("/embeddings", payload)
@@ -221,6 +245,7 @@ class _OpenAIStyleProviderClient(_BaseProviderClient):
         instruction: str,
         model_key: str | None = None,
     ) -> VisionExtractionResult:
+        """Send image inputs through a vision-capable chat model."""
         model = _normalize_model(model_key, self.vision_model or self.chat_model)
         image_parts = []
         for image in images:
@@ -252,8 +277,14 @@ class _OpenAIStyleProviderClient(_BaseProviderClient):
             images_processed=len(images),
         )
 
+    def supports_vision(self) -> bool:
+        """Return whether a vision-capable model is available for this client."""
+        return bool(self.vision_model or self.chat_model)
+
 
 class _GeminiProviderClient(_BaseProviderClient):
+    """Client for Gemini chat, embedding, and multimodal endpoints."""
+
     def __init__(
         self,
         *,
@@ -264,6 +295,7 @@ class _GeminiProviderClient(_BaseProviderClient):
         vision_model: str | None,
         default_temperature: float = 0.1,
     ) -> None:
+        """Store Gemini credentials and model defaults."""
         self.api_key = api_key or ""
         self.api_url = api_url.rstrip("/")
         self.chat_model = chat_model
@@ -272,9 +304,11 @@ class _GeminiProviderClient(_BaseProviderClient):
         self.default_temperature = default_temperature
 
     def _request_url(self, model: str, suffix: str) -> str:
+        """Build a Gemini REST endpoint for a specific model action."""
         return f"{self.api_url}/models/{model}:{suffix}"
 
     def _post(self, url: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """POST JSON to a Gemini endpoint and return the decoded payload."""
         if self.api_key:
             url = f"{url}?{urlencode({'key': self.api_key})}"
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -299,6 +333,7 @@ class _GeminiProviderClient(_BaseProviderClient):
         return json.loads(raw)
 
     def _to_gemini_parts(self, message: dict) -> list[dict[str, Any]]:
+        """Convert OpenAI-style message content into Gemini parts."""
         content = message.get("content")
         role = (message.get("role") or "user").strip().lower()
         parts: list[dict[str, Any]] = []
@@ -334,6 +369,7 @@ class _GeminiProviderClient(_BaseProviderClient):
         return [{"role": "user" if role == "system" else role, "parts": parts}]
 
     def _messages_to_request(self, messages: list[dict]) -> tuple[str | None, list[dict[str, Any]]]:
+        """Convert chat messages into Gemini request content and instructions."""
         system_messages: list[str] = []
         contents: list[dict[str, Any]] = []
         for message in messages:
@@ -348,6 +384,7 @@ class _GeminiProviderClient(_BaseProviderClient):
         return system_instruction, contents
 
     def _extract_gemini_text(self, data: dict[str, Any]) -> str:
+        """Extract plain text from a Gemini response payload."""
         candidates = data.get("candidates") or []
         if candidates:
             parts = candidates[0].get("content", {}).get("parts") or []
@@ -365,6 +402,7 @@ class _GeminiProviderClient(_BaseProviderClient):
         model_key: str | None = None,
         temperature: float = 0.1,
     ) -> str:
+        """Generate text with a Gemini chat model."""
         model = _normalize_model(model_key, self.chat_model)
         system_instruction, contents = self._messages_to_request(messages)
         payload: dict[str, Any] = {
@@ -381,6 +419,7 @@ class _GeminiProviderClient(_BaseProviderClient):
         texts: list[str],
         model_key: str | None = None,
     ) -> list[list[float]]:
+        """Embed text using Gemini's embedding APIs."""
         model = _normalize_model(model_key, self.embedding_model)
         url = self._request_url(model, "batchEmbedContents")
         requests = []
@@ -423,6 +462,7 @@ class _GeminiProviderClient(_BaseProviderClient):
         instruction: str,
         model_key: str | None = None,
     ) -> VisionExtractionResult:
+        """Extract text from images with a Gemini multimodal model."""
         model = _normalize_model(model_key, self.vision_model or self.chat_model)
         parts: list[dict[str, Any]] = [{"text": instruction}]
         for image in images:
@@ -443,16 +483,25 @@ class _GeminiProviderClient(_BaseProviderClient):
             images_processed=len(images),
         )
 
+    def supports_vision(self) -> bool:
+        """Return whether a Gemini vision-capable model is available."""
+        return bool(self.vision_model or self.chat_model)
+
 
 class ProviderManager:
+    """Factory and resolver for generation, embedding, and vision providers."""
+
     def __init__(self, settings: Any) -> None:
+        """Initialize the provider registry from application settings."""
         self.settings = settings
         self._clients: dict[str, _BaseProviderClient] = {}
 
     def _supported_generation_names(self) -> tuple[str, ...]:
+        """Return provider names supported by the application."""
         return ("mistral", "gemini", "openai_compatible")
 
     def _normalized_provider_name(self, requested_provider: str | None) -> str:
+        """Normalize a requested provider name and resolve `auto`."""
         provider = (requested_provider or "").strip().lower()
         if not provider or provider == "auto":
             provider = (getattr(self.settings, "default_provider", "mistral") or "mistral").strip().lower()
@@ -463,6 +512,7 @@ class ProviderManager:
         return provider
 
     def _client_for(self, provider: str) -> _BaseProviderClient:
+        """Instantiate and cache the client for a named provider."""
         if provider in self._clients:
             return self._clients[provider]
 
@@ -519,10 +569,12 @@ class ProviderManager:
     def resolve_generation_provider(
         self, requested_provider: str | None
     ) -> tuple[str, _BaseProviderClient]:
+        """Resolve the provider used for answer generation."""
         provider = self._normalized_provider_name(requested_provider)
         return provider, self._client_for(provider)
 
     def get_embedding_provider(self) -> tuple[str, _BaseProviderClient]:
+        """Resolve the provider used for embedding generation."""
         provider = (
             getattr(self.settings, "default_embedding_provider", None)
             or getattr(self.settings, "default_provider", "mistral")
@@ -531,11 +583,32 @@ class ProviderManager:
             provider = "mistral"
         return provider, self._client_for(provider)
 
+    def _vision_provider_candidates(self) -> list[str]:
+        """Return vision-provider candidates in preference order."""
+        raw_candidates = [
+            getattr(self.settings, "default_vision_provider", None),
+            getattr(self.settings, "default_provider", None),
+            "mistral",
+            "gemini",
+            "openai_compatible",
+        ]
+        seen: set[str] = set()
+        candidates: list[str] = []
+        for value in raw_candidates:
+            provider = (value or "").strip().lower()
+            if not provider or provider in seen:
+                continue
+            seen.add(provider)
+            candidates.append(provider)
+        return candidates
+
     def get_vision_provider(self) -> tuple[str, _BaseProviderClient]:
-        provider = (
-            getattr(self.settings, "default_vision_provider", None)
-            or getattr(self.settings, "default_provider", "gemini")
-        ).strip().lower()
-        if provider not in self._supported_generation_names():
-            provider = "gemini"
-        return provider, self._client_for(provider)
+        """Resolve the preferred provider for image-based extraction."""
+        for provider in self._vision_provider_candidates():
+            if provider not in self._supported_generation_names():
+                continue
+            client = self._client_for(provider)
+            if client.supports_vision():
+                return provider, client
+        fallback = "mistral"
+        return fallback, self._client_for(fallback)

@@ -9,6 +9,8 @@ RetrievalModeLiteral = Literal["hybrid", "documents", "web"]
 
 
 class ChatStreamRequest(BaseModel):
+    """Incoming payload for a streamed chat request."""
+
     model_config = ConfigDict(protected_namespaces=())
 
     message: str = Field(min_length=1, max_length=8000)
@@ -20,10 +22,14 @@ class ChatStreamRequest(BaseModel):
 
 
 class ConversationUpdateRequest(BaseModel):
+    """Payload used to rename an existing conversation."""
+
     title: str = Field(min_length=1, max_length=255)
 
 
 class SourceItem(BaseModel):
+    """Structured citation data returned to the frontend."""
+
     kind: Literal["document", "web"]
     title: str
     citation_label: str
@@ -38,6 +44,8 @@ class SourceItem(BaseModel):
 
 
 class ConversationSummary(BaseModel):
+    """Compact conversation metadata for the sidebar list."""
+
     id: int
     title: str
     created_at: datetime
@@ -45,6 +53,8 @@ class ConversationSummary(BaseModel):
 
 
 class MessageItem(BaseModel):
+    """Serialized chat message returned in conversation history."""
+
     model_config = ConfigDict(protected_namespaces=())
 
     id: int
@@ -59,6 +69,8 @@ class MessageItem(BaseModel):
 
 
 class ConversationDetail(BaseModel):
+    """Full conversation payload including ordered messages."""
+
     id: int
     title: str
     created_at: datetime
@@ -67,6 +79,8 @@ class ConversationDetail(BaseModel):
 
 
 class DocumentItem(BaseModel):
+    """Serialized document metadata for the upload drawer."""
+
     id: int
     filename: str
     title: str
@@ -80,6 +94,8 @@ class DocumentItem(BaseModel):
 
 
 class DocumentUploadResponse(BaseModel):
+    """Summary returned after ingesting one or more uploads."""
+
     document_ids: list[int]
     page_count: int
     chunk_count: int

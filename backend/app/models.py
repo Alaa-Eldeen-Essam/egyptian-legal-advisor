@@ -12,10 +12,13 @@ settings = get_settings()
 
 
 def utcnow() -> datetime:
+    """Return the current UTC timestamp for database defaults."""
     return datetime.now(timezone.utc)
 
 
 class Conversation(Base):
+    """Stored chat conversation metadata."""
+
     __tablename__ = "conversations"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
@@ -31,6 +34,8 @@ class Conversation(Base):
 
 
 class Message(Base):
+    """A persisted user or assistant message within a conversation."""
+
     __tablename__ = "messages"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
@@ -47,6 +52,8 @@ class Message(Base):
 
 
 class Document(Base):
+    """An uploaded or indexed legal source document."""
+
     __tablename__ = "documents"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
@@ -69,6 +76,8 @@ class Document(Base):
 
 
 class Chunk(Base):
+    """A vectorized chunk extracted from a legal document."""
+
     __tablename__ = "chunks"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
@@ -92,6 +101,8 @@ class Chunk(Base):
 
 
 class WebCacheEntry(Base):
+    """Cached content fetched from an allowlisted legal website."""
+
     __tablename__ = "web_cache_entries"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
@@ -103,4 +114,3 @@ class WebCacheEntry(Base):
     metadata_json: Mapped[dict | None] = mapped_column(JSON)
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-

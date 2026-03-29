@@ -24,12 +24,14 @@ app.add_middleware(
 
 @app.on_event("startup")
 def startup() -> None:
+    """Prepare upload storage and initialize the database schema."""
     settings.upload_path.mkdir(parents=True, exist_ok=True)
     init_db()
 
 
 @app.get("/health")
 def health() -> dict[str, str]:
+    """Return a simple readiness payload for local health checks."""
     return {"status": "ok"}
 
 
@@ -47,5 +49,5 @@ if frontend_dist.exists():
 else:
     @app.get("/")
     def root_redirect() -> RedirectResponse:
+        """Redirect the root path to the health endpoint in dev mode."""
         return RedirectResponse(url="/health")
-

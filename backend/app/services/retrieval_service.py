@@ -30,6 +30,8 @@ WHITESPACE_RE = re.compile(r"\s+")
 
 @dataclass
 class SourceEvidence:
+    """Evidence returned from local retrieval or official web retrieval."""
+
     kind: str
     title: str
     citation_label: str
@@ -44,6 +46,7 @@ class SourceEvidence:
     score: float | None = None
 
     def to_message_citation(self) -> dict:
+        """Convert evidence into the persisted message-citation schema."""
         return {
             "kind": self.kind,
             "source_type": self.kind,
@@ -63,6 +66,7 @@ class SourceEvidence:
 
 
 def _extract_filters(query: str) -> dict[str, str | None]:
+    """Extract structured legal filters such as article, court, and year."""
     law_match = FILTER_LAW_RE.search(query)
     article_match = FILTER_ARTICLE_RE.search(query)
     court_match = FILTER_COURT_RE.search(query)
@@ -76,11 +80,13 @@ def _extract_filters(query: str) -> dict[str, str | None]:
 
 
 def _query_terms(query: str) -> list[str]:
+    """Return normalized query terms used for lightweight lexical scoring."""
     cleaned = re.sub(r"[^\w\u0600-\u06FF]+", " ", query.lower())
     return [term for term in cleaned.split() if len(term) > 2]
 
 
 def _build_document_query(filters: dict[str, str | None], document_ids: list[int] | None) -> Select:
+    """Build the chunk query with exact metadata filters where possible."""
     stmt = select(Chunk, Document).join(Document, Chunk.document_id == Document.id)
     if document_ids:
         stmt = stmt.where(Chunk.document_id.in_(document_ids))
@@ -106,6 +112,7 @@ def retrieve_local_sources(
     document_ids: list[int] | None = None,
     app_settings: Settings | None = None,
 ) -> list[SourceEvidence]:
+    """Retrieve the strongest matching evidence from uploaded documents."""
     config = app_settings or settings
     filters = _extract_filters(query)
     _, embedding_provider = provider_manager.get_embedding_provider()
@@ -154,6 +161,7 @@ def retrieve_local_sources(
 
 
 def _score_passage(query_terms: list[str], passage: str) -> float:
+    """Compute a simple lexical relevance score for a candidate passage."""
     text = passage.lower()
     matches = sum(1 for term in query_terms if term in text)
     return matches / max(len(query_terms), 1)
@@ -166,6 +174,7 @@ async def _fetch_url_text(
     provider_manager: ProviderManager,
     app_settings: Settings | None = None,
 ) -> tuple[str, str]:
+    """Fetch, extract, and cache text from an allowlisted legal URL."""
     config = app_settings or settings
     now = datetime.now(timezone.utc)
     cached = db.scalar(select(WebCacheEntry).where(WebCacheEntry.url == url))
@@ -228,6 +237,7 @@ async def retrieve_web_sources(
     provider_manager: ProviderManager,
     app_settings: Settings | None = None,
 ) -> list[SourceEvidence]:
+    """Search official web sources and return the best supporting passages."""
     config = app_settings or settings
     manager = SearchManager(config)
     search_results = await manager.search(query)

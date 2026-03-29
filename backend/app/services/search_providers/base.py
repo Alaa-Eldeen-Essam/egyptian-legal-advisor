@@ -5,6 +5,8 @@ from typing import List, Optional
 
 @dataclass
 class SearchResult:
+    """Normalized search result shared across provider adapters."""
+
     title: str
     url: str
     snippet: str
@@ -16,6 +18,8 @@ class SearchResult:
 
 @dataclass
 class SearchResponse:
+    """Structured response envelope for multi-backend search attempts."""
+
     results: List[SearchResult]
     backend: Optional[str]
     attempted_backends: List[str]
@@ -23,10 +27,14 @@ class SearchResponse:
 
 
 class SearchProvider:
+    """Abstract base class implemented by individual search backends."""
+
     name = "base"
 
     def is_configured(self) -> bool:
+        """Return whether this provider has enough configuration to run."""
         return False
 
     async def search(self, query: str, max_results: int, timeout: float) -> List[SearchResult]:
+        """Search the provider and return normalized results."""
         raise NotImplementedError

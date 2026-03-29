@@ -10,6 +10,8 @@ REPO_ROOT = BACKEND_DIR.parent
 
 
 class Settings(BaseSettings):
+    """Application settings loaded from `backend/.env`."""
+
     model_config = SettingsConfigDict(env_file=str(BACKEND_DIR / ".env"), extra="ignore")
 
     app_name: str = "Egyptian Legal Advisor"
@@ -23,7 +25,7 @@ class Settings(BaseSettings):
 
     default_provider: str = "mistral"
     default_embedding_provider: str = "mistral"
-    default_vision_provider: str = "gemini"
+    default_vision_provider: str = "mistral"
     default_retrieval_mode: str = "hybrid"
     default_chat_model: str | None = None
     default_embedding_model: str | None = None
@@ -67,6 +69,7 @@ class Settings(BaseSettings):
 
     @property
     def upload_path(self) -> Path:
+        """Return the absolute upload directory path."""
         path = Path(self.upload_dir)
         if not path.is_absolute():
             path = REPO_ROOT / path
@@ -74,6 +77,7 @@ class Settings(BaseSettings):
 
     @property
     def allowed_domains(self) -> list[str]:
+        """Return normalized legal source domains allowed for web retrieval."""
         return [
             item.strip().lower()
             for item in self.legal_web_allowed_domains.split(",")
@@ -82,9 +86,11 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
+        """Return configured CORS origins as a normalized list."""
         return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
 
 
 @lru_cache
 def get_settings() -> Settings:
+    """Return the cached application settings instance."""
     return Settings()

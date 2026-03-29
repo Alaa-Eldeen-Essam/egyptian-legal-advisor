@@ -18,12 +18,14 @@ settings = get_settings()
 
 
 def _conversation_title_from_message(message: str) -> str:
+    """Build a short conversation title from the user's first message."""
     title = message.strip().splitlines()[0]
     title = title[:60]
     return title or "محادثة جديدة"
 
 
 def get_or_create_conversation(db: Session, conversation_id: int | None, first_message: str | None = None) -> Conversation:
+    """Fetch an existing conversation or create a new one for this turn."""
     if conversation_id is not None:
         conversation = db.get(Conversation, conversation_id)
         if conversation is None:
@@ -38,6 +40,7 @@ def get_or_create_conversation(db: Session, conversation_id: int | None, first_m
 
 
 def _serialize_source(source: SourceEvidence, index: int) -> dict:
+    """Normalize a source into the citation payload stored on assistant messages."""
     payload = source.to_message_citation()
     payload["index"] = index
     payload["citation_marker"] = f"[{index}]"
@@ -45,6 +48,7 @@ def _serialize_source(source: SourceEvidence, index: int) -> dict:
 
 
 def _build_system_prompt(sources: list[dict]) -> str:
+    """Assemble the Arabic legal-answer prompt with attached evidence."""
     lines = [
         "أنت مساعد قانوني مصري متخصص.",
         "أجب بالعربية الفصحى فقط ما لم يطلب المستخدم غير ذلك.",
@@ -71,6 +75,7 @@ def _build_system_prompt(sources: list[dict]) -> str:
 
 
 def _ensure_legal_sections(answer: str) -> str:
+    """Force responses to follow the chat contract's required sections."""
     sections = ["الخلاصة", "الأساس القانوني", "المصادر", "تنبيه"]
     normalized = answer.strip()
     if all(section in normalized for section in sections):
@@ -92,6 +97,7 @@ async def prepare_answer(
     provider_manager: ProviderManager,
     app_settings: Settings | None = None,
 ) -> tuple[Conversation, str, list[dict], str, str | None]:
+    """Retrieve evidence and generate the final grounded legal answer."""
     config = app_settings or settings
     conversation = get_or_create_conversation(db, body.conversation_id, body.message)
 
@@ -159,6 +165,7 @@ def persist_chat_turn(
     model_key: str | None,
     retrieval_mode: str,
 ) -> tuple[Message, Message]:
+    """Persist the user message and assistant answer as one chat turn."""
     user_record = Message(
         conversation_id=conversation.id,
         role="user",
@@ -188,9 +195,11 @@ def persist_chat_turn(
 
 
 def encode_sse(event: str, data: dict) -> str:
+    """Encode a server-sent event frame."""
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
 def chunk_answer_for_stream(answer: str, chunk_size: int = 60) -> Iterable[str]:
+    """Split a long answer into smaller chunks for SSE streaming."""
     for index in range(0, len(answer), chunk_size):
         yield answer[index : index + chunk_size]

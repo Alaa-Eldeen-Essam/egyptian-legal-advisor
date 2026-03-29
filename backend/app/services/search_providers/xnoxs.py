@@ -8,16 +8,21 @@ logger = logging.getLogger(__name__)
 
 
 class XnoxsSearchProvider(SearchProvider):
+    """Adapter for the optional local `SearchEngine` package."""
+
     name = "xnoxs"
 
     def __init__(self, enabled: bool, engine: Optional[str]):
+        """Store the enablement flag and target engine name."""
         self.enabled = enabled
         self.engine = (engine or "brave").lower()
 
     def is_configured(self) -> bool:
+        """Return whether this optional backend is enabled."""
         return bool(self.enabled)
 
     async def search(self, query: str, max_results: int, timeout: float) -> List[SearchResult]:
+        """Search through the local package and normalize the returned results."""
         if not self.enabled:
             return []
         try:
@@ -27,6 +32,7 @@ class XnoxsSearchProvider(SearchProvider):
             return []
 
         def _run_search():
+            """Run the synchronous third-party search call off the event loop."""
             return quick_search(query, engine=self.engine, num_results=max_results)
 
         try:

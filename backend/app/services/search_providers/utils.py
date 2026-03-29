@@ -5,6 +5,7 @@ import re
 
 
 def _strip_html(value: str) -> str:
+    """Remove HTML markup and collapse whitespace in provider snippets."""
     value = re.sub(r"<[^>]+>", " ", value or "")
     value = html_lib.unescape(value)
     value = re.sub(r"\s+", " ", value).strip()
@@ -12,6 +13,7 @@ def _strip_html(value: str) -> str:
 
 
 def _parse_date(value: Optional[str]) -> Optional[datetime]:
+    """Parse provider date strings into timezone-aware datetimes."""
     if not value:
         return None
     value = value.strip()

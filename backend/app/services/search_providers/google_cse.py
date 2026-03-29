@@ -6,17 +6,22 @@ from .utils import _parse_date
 
 
 class GoogleCustomSearchProvider(SearchProvider):
+    """Google Custom Search adapter."""
+
     name = "google"
 
     def __init__(self, api_key: str, cse_id: str, base_url: str):
+        """Store Google Custom Search credentials and endpoint configuration."""
         self.api_key = api_key
         self.cse_id = cse_id
         self.base_url = base_url
 
     def is_configured(self) -> bool:
+        """Return whether the API key and CSE id are configured."""
         return bool(self.api_key and self.cse_id)
 
     async def search(self, query: str, max_results: int, timeout: float) -> List[SearchResult]:
+        """Search Google Custom Search and normalize the result payload."""
         params = {
             "key": self.api_key,
             "cx": self.cse_id,

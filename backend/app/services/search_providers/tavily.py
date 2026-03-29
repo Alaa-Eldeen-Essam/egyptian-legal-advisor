@@ -6,16 +6,21 @@ from .utils import _parse_date
 
 
 class TavilySearchProvider(SearchProvider):
+    """Tavily search adapter."""
+
     name = "tavily"
 
     def __init__(self, api_key: str, base_url: str):
+        """Store Tavily credentials and endpoint configuration."""
         self.api_key = api_key
         self.base_url = base_url
 
     def is_configured(self) -> bool:
+        """Return whether the Tavily API key is present."""
         return bool(self.api_key)
 
     async def search(self, query: str, max_results: int, timeout: float) -> List[SearchResult]:
+        """Search Tavily and normalize the result payload."""
         payload = {
             "api_key": self.api_key,
             "query": query,

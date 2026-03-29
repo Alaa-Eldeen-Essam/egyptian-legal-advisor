@@ -6,16 +6,21 @@ from .utils import _parse_date
 
 
 class FirecrawlSearchProvider(SearchProvider):
+    """Firecrawl search adapter."""
+
     name = "firecrawl"
 
     def __init__(self, api_key: str, base_url: str):
+        """Store Firecrawl credentials and endpoint configuration."""
         self.api_key = api_key
         self.base_url = base_url
 
     def is_configured(self) -> bool:
+        """Return whether the Firecrawl API key is present."""
         return bool(self.api_key)
 
     async def search(self, query: str, max_results: int, timeout: float) -> List[SearchResult]:
+        """Search Firecrawl and normalize the result payload."""
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",

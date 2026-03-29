@@ -6,16 +6,21 @@ from .utils import _parse_date
 
 
 class BingSearchProvider(SearchProvider):
+    """Bing Web Search adapter."""
+
     name = "bing"
 
     def __init__(self, api_key: str, base_url: str):
+        """Store Bing credentials and endpoint configuration."""
         self.api_key = api_key
         self.base_url = base_url
 
     def is_configured(self) -> bool:
+        """Return whether the Bing API key is present."""
         return bool(self.api_key)
 
     async def search(self, query: str, max_results: int, timeout: float) -> List[SearchResult]:
+        """Search Bing and normalize the result payload."""
         headers = {"Ocp-Apim-Subscription-Key": self.api_key}
         params = {"q": query, "count": max_results}
         async with httpx.AsyncClient(timeout=timeout) as client:

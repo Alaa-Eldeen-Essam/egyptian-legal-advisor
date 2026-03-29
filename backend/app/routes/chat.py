@@ -24,9 +24,11 @@ async def stream_chat(
     body: ChatStreamRequest,
     db: Session = Depends(get_db),
 ):
+    """Stream a chat answer over SSE and persist the completed turn."""
     provider_manager = ProviderManager(get_settings())
 
     async def event_stream():
+        """Yield incremental answer chunks followed by final metadata."""
         try:
             conversation, answer, citations, provider_used, model_key = await prepare_answer(
                 db=db,

@@ -34,6 +34,8 @@ IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg"}
 
 @dataclass
 class ExtractionResult:
+    """Normalized extraction output before chunking and embedding."""
+
     text: str
     page_count: int
     extraction_mode: str
@@ -41,11 +43,13 @@ class ExtractionResult:
 
 
 def _safe_filename(name: str) -> str:
+    """Return a filesystem-safe filename fragment."""
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name.strip())
     return cleaned or "document"
 
 
 def _decode_text_bytes(payload: bytes) -> str:
+    """Decode plain-text uploads using a small Arabic-friendly codec set."""
     for encoding in ("utf-8-sig", "utf-8", "cp1256", "windows-1256"):
         try:
             return payload.decode(encoding).strip()
@@ -55,11 +59,13 @@ def _decode_text_bytes(payload: bytes) -> str:
 
 
 def _extract_text_from_docx(payload: bytes) -> str:
+    """Extract paragraph text from a DOCX payload."""
     doc = DocxDocument(io.BytesIO(payload))
     return "\n".join(paragraph.text for paragraph in doc.paragraphs if paragraph.text.strip()).strip()
 
 
 def _pdf_page_to_png_bytes(payload: bytes, page_index: int) -> bytes:
+    """Render one PDF page to PNG bytes for model-based vision extraction."""
     document = pdfium.PdfDocument(payload)
     page = document[page_index]
     image = page.render(scale=2).to_pil()
@@ -69,6 +75,7 @@ def _pdf_page_to_png_bytes(payload: bytes, page_index: int) -> bytes:
 
 
 def _vision_instruction(filename: str, page_number: int | None = None) -> str:
+    """Build the Arabic extraction instruction passed to vision models."""
     page_suffix = f" للصفحة {page_number}" if page_number else ""
     return (
         f"استخرج النص القانوني بدقة من المستند {filename}{page_suffix}. "
@@ -84,6 +91,7 @@ def extract_text_from_payload(
     provider_manager: ProviderManager,
     app_settings: Settings | None = None,
 ) -> ExtractionResult:
+    """Extract text from uploaded files using native parsing or model vision."""
     config = app_settings or settings
     lower_name = filename.lower()
     suffix = Path(lower_name).suffix
@@ -141,6 +149,7 @@ def extract_text_from_payload(
 
 
 def _sliding_chunks(text: str, chunk_size: int, overlap: int) -> list[str]:
+    """Split fallback text into overlapping windows when structure is missing."""
     cleaned = re.sub(r"\s+", " ", text).strip()
     if not cleaned:
         return []
@@ -158,6 +167,7 @@ def _sliding_chunks(text: str, chunk_size: int, overlap: int) -> list[str]:
 
 
 def _extract_metadata(text: str, title: str, page: int | None) -> dict:
+    """Extract lightweight legal metadata from a chunk of text."""
     combined = f"{title}\n{text}"
     law_match = LAW_NUMBER_RE.search(combined)
     article_match = ARTICLE_RE.search(text)
@@ -179,6 +189,7 @@ def _extract_metadata(text: str, title: str, page: int | None) -> dict:
 
 
 def build_chunks(text: str, title: str, page_texts: list[str], app_settings: Settings | None = None) -> list[dict]:
+    """Build chunk payloads using legal headings before token-window fallback."""
     config = app_settings or settings
     results: list[dict] = []
     if page_texts:
@@ -200,11 +211,13 @@ def build_chunks(text: str, title: str, page_texts: list[str], app_settings: Set
 
 
 def _ensure_upload_dir() -> Path:
+    """Create the upload directory if needed and return it."""
     settings.upload_path.mkdir(parents=True, exist_ok=True)
     return settings.upload_path
 
 
 def list_documents(db: Session) -> list[DocumentItem]:
+    """Return indexed documents as API-facing metadata objects."""
     stmt = select(Document).order_by(Document.created_at.desc())
     documents = db.scalars(stmt).all()
     return [
@@ -225,6 +238,7 @@ def list_documents(db: Session) -> list[DocumentItem]:
 
 
 def delete_document(db: Session, document_id: int) -> None:
+    """Delete a document record and remove its stored source file."""
     document = db.get(Document, document_id)
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found")
@@ -241,6 +255,7 @@ def ingest_uploads(
     provider_manager: ProviderManager,
     app_settings: Settings | None = None,
 ) -> DocumentUploadResponse:
+    """Ingest uploaded files into the document and chunk tables."""
     config = app_settings or settings
     _, embedding_provider = provider_manager.get_embedding_provider()
     created_documents: list[Document] = []
