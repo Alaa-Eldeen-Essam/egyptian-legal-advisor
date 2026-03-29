@@ -1,0 +1,228 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import html as html_lib
+import json
+import re
+from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlparse
+from urllib.request import Request, urlopen
+
+from app.services.search_providers.base import SearchResult
+
+
+def _parse_backend_order(raw: str | None) -> list[str]:
+    if not raw:
+        return ["serper", "bing", "duckduckgo"]
+    parts = [part.strip().lower() for part in raw.replace(",", "|").split("|")]
+    order = [part for part in parts if part]
+    return order or ["serper", "bing", "duckduckgo"]
+
+
+def _normalize_domains(values: Any) -> list[str]:
+    if values is None:
+        return []
+    if isinstance(values, str):
+        raw_items = values.replace("|", ",").split(",")
+        return [item.strip().lower() for item in raw_items if item.strip()]
+    if isinstance(values, (list, tuple, set)):
+        return [str(item).strip().lower() for item in values if str(item).strip()]
+    return []
+
+
+def _host_matches(domain: str, allowed_domain: str) -> bool:
+    return domain == allowed_domain or domain.endswith(f".{allowed_domain}")
+
+
+def _strip_html(value: str) -> str:
+    value = re.sub(r"<[^>]+>", " ", value or "")
+    value = html_lib.unescape(value)
+    value = re.sub(r"\s+", " ", value).strip()
+    return value
+
+
+def _parse_date(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    raw = value.strip()
+    for fmt in (
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+        "%Y-%m-%dT%H:%M:%S%z",
+        "%Y-%m-%dT%H:%M:%SZ",
+        "%Y-%m-%dT%H:%M:%S",
+    ):
+        try:
+            parsed = datetime.strptime(raw, fmt)
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed
+        except ValueError:
+            continue
+    return None
+
+
+def _request_json(url: str, *, headers: dict[str, str] | None = None, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    request = Request(
+        url,
+        data=None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json", **(headers or {})},
+        method="POST" if body is not None else "GET",
+    )
+    try:
+        with urlopen(request, timeout=20.0) as response:
+            raw = response.read().decode("utf-8")
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="ignore") if exc.fp else ""
+        raise RuntimeError(f"search request failed with HTTP {exc.code}: {detail or exc.reason}") from exc
+    except URLError as exc:
+        raise RuntimeError(f"search request failed: {exc.reason}") from exc
+    return json.loads(raw or "{}")
+
+
+def _request_text(url: str, *, headers: dict[str, str] | None = None) -> str:
+    request = Request(url, headers=headers or {}, method="GET")
+    try:
+        with urlopen(request, timeout=20.0) as response:
+            return response.read().decode("utf-8", errors="ignore")
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="ignore") if exc.fp else ""
+        raise RuntimeError(f"search request failed with HTTP {exc.code}: {detail or exc.reason}") from exc
+    except URLError as exc:
+        raise RuntimeError(f"search request failed: {exc.reason}") from exc
+
+
+class SearchManager:
+    def __init__(self, settings: Any) -> None:
+        self.settings = settings
+        self.allowed_domains = _normalize_domains(
+            getattr(settings, "allowed_domains", None)
+            or getattr(settings, "legal_web_allowed_domains", None)
+        ) or [
+            "register.cc.gov.eg",
+            "cc.gov.eg",
+            "sccourt.gov.eg",
+            "emj-eg.com",
+            "presidency.eg",
+        ]
+        self.backend_order = _parse_backend_order(getattr(settings, "search_backends", None))
+        self.search_timeout_seconds = float(getattr(settings, "search_timeout_seconds", 20.0))
+        self.search_max_results = int(getattr(settings, "search_max_results", 5))
+        self.serper_api_key = getattr(settings, "serper_api_key", "") or ""
+        self.serper_api_url = getattr(settings, "serper_api_url", "https://google.serper.dev/search")
+        self.bing_api_key = getattr(settings, "bing_api_key", "") or ""
+        self.bing_api_url = getattr(settings, "bing_api_url", "https://api.bing.microsoft.com/v7.0/search")
+        self.duckduckgo_api_url = getattr(settings, "duckduckgo_api_url", "https://html.duckduckgo.com/html/")
+
+    def _allowed_result(self, result: SearchResult) -> bool:
+        domain = urlparse(result.url or "").netloc.lower()
+        if not domain:
+            return False
+        return any(_host_matches(domain, allowed) for allowed in self.allowed_domains)
+
+    def _filter_results(self, results: list[SearchResult]) -> list[SearchResult]:
+        seen_urls: set[str] = set()
+        filtered: list[SearchResult] = []
+        for result in results:
+            if not self._allowed_result(result):
+                continue
+            url = (result.url or "").strip()
+            if not url or url in seen_urls:
+                continue
+            seen_urls.add(url)
+            filtered.append(result)
+        return filtered
+
+    def _search_serper(self, query: str) -> list[SearchResult]:
+        if not self.serper_api_key:
+            return []
+        data = _request_json(
+            self.serper_api_url,
+            headers={"X-API-KEY": self.serper_api_key},
+            body={"q": query, "num": self.search_max_results},
+        )
+        results: list[SearchResult] = []
+        for item in data.get("organic", [])[: self.search_max_results]:
+            results.append(
+                SearchResult(
+                    title=item.get("title") or "",
+                    url=item.get("link") or "",
+                    snippet=item.get("snippet") or "",
+                    source="serper",
+                    published_at=_parse_date(item.get("date")),
+                )
+            )
+        return results
+
+    def _search_bing(self, query: str) -> list[SearchResult]:
+        if not self.bing_api_key:
+            return []
+        url = f"{self.bing_api_url}?{urlencode({'q': query, 'count': self.search_max_results})}"
+        data = _request_json(url, headers={"Ocp-Apim-Subscription-Key": self.bing_api_key})
+        results: list[SearchResult] = []
+        for item in data.get("webPages", {}).get("value", [])[: self.search_max_results]:
+            results.append(
+                SearchResult(
+                    title=item.get("name") or "",
+                    url=item.get("url") or "",
+                    snippet=item.get("snippet") or "",
+                    source="bing",
+                    published_at=_parse_date(item.get("dateLastCrawled")),
+                )
+            )
+        return results
+
+    def _search_duckduckgo(self, query: str) -> list[SearchResult]:
+        html = _request_text(
+            f"{self.duckduckgo_api_url}?{urlencode({'q': query})}",
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        results: list[SearchResult] = []
+        link_pattern = re.compile(
+            r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>',
+            re.IGNORECASE | re.DOTALL,
+        )
+        snippet_pattern = re.compile(
+            r'class="result__snippet[^"]*"[^>]*>(.*?)</',
+            re.IGNORECASE | re.DOTALL,
+        )
+        for match in link_pattern.finditer(html):
+            url = html_lib.unescape(match.group(1) or "")
+            title = _strip_html(match.group(2) or "")
+            snippet_match = snippet_pattern.search(html, match.end(), match.end() + 1200)
+            snippet = _strip_html(snippet_match.group(1) if snippet_match else "")
+            results.append(
+                SearchResult(
+                    title=title,
+                    url=url,
+                    snippet=snippet,
+                    source="duckduckgo",
+                )
+            )
+            if len(results) >= self.search_max_results:
+                break
+        return results
+
+    async def search(self, query: str) -> list[SearchResult]:
+        query = (query or "").strip()
+        if not query:
+            return []
+
+        searchers = {
+            "serper": self._search_serper,
+            "bing": self._search_bing,
+            "duckduckgo": self._search_duckduckgo,
+        }
+
+        for backend_name in self.backend_order:
+            searcher = searchers.get(backend_name)
+            if searcher is None:
+                continue
+            results = searcher(query)
+            filtered = self._filter_results(results)
+            if filtered:
+                return filtered
+
+        return []
+
