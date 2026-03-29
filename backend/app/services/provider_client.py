@@ -367,6 +367,7 @@ class _GeminiProviderClient(_BaseProviderClient):
         chat_model: str | None,
         embedding_model: str | None,
         vision_model: str | None,
+        embedding_output_dimensionality: int | None = None,
         default_temperature: float = 0.1,
     ) -> None:
         """Store Gemini credentials and model defaults.
@@ -377,6 +378,7 @@ class _GeminiProviderClient(_BaseProviderClient):
             chat_model: Default chat model.
             embedding_model: Default embedding model.
             vision_model: Default multimodal model for image extraction.
+            embedding_output_dimensionality: Optional reduced embedding size.
             default_temperature: Reserved default temperature for generation.
         """
         self.api_key = api_key or ""
@@ -384,6 +386,7 @@ class _GeminiProviderClient(_BaseProviderClient):
         self.chat_model = chat_model
         self.embedding_model = embedding_model
         self.vision_model = vision_model
+        self.embedding_output_dimensionality = embedding_output_dimensionality
         self.default_temperature = default_temperature
 
     def _request_url(self, model: str, suffix: str) -> str:
@@ -524,12 +527,13 @@ class _GeminiProviderClient(_BaseProviderClient):
         url = self._request_url(model, "batchEmbedContents")
         requests = []
         for text in texts:
-            requests.append(
-                {
-                    "model": f"models/{model}",
-                    "content": {"parts": [{"text": text}]},
-                }
-            )
+            request_payload: dict[str, Any] = {
+                "model": f"models/{model}",
+                "content": {"parts": [{"text": text}]},
+            }
+            if self.embedding_output_dimensionality:
+                request_payload["outputDimensionality"] = self.embedding_output_dimensionality
+            requests.append(request_payload)
         payload = {"requests": requests}
         data = self._post(url, payload)
         vectors: list[list[float]] = []
@@ -542,9 +546,12 @@ class _GeminiProviderClient(_BaseProviderClient):
         # Fallback to one-by-one embedding if the batch shape is unavailable.
         vectors = []
         for text in texts:
+            single_payload: dict[str, Any] = {"content": {"parts": [{"text": text}]}}
+            if self.embedding_output_dimensionality:
+                single_payload["outputDimensionality"] = self.embedding_output_dimensionality
             single = self._post(
                 self._request_url(model, "embedContent"),
-                {"content": {"parts": [{"text": text}]}},
+                single_payload,
             )
             vector = (
                 single.get("embedding", {}).get("values")
@@ -650,14 +657,15 @@ class ProviderManager:
                 api_url=getattr(self.settings, "gemini_api_url", "https://generativelanguage.googleapis.com/v1beta"),
                 chat_model=getattr(self.settings, "gemini_chat_model", None)
                 or getattr(self.settings, "default_chat_model", None)
-                or "gemini-2.0-flash",
+                or "gemini-2.5-flash-lite",
                 embedding_model=getattr(self.settings, "gemini_embedding_model", None)
                 or getattr(self.settings, "default_embedding_model", None)
-                or "text-embedding-004",
+                or "gemini-embedding-001",
                 vision_model=getattr(self.settings, "gemini_vision_model", None)
                 or getattr(self.settings, "gemini_chat_model", None)
                 or getattr(self.settings, "default_vision_model", None)
-                or "gemini-2.0-flash",
+                or "gemini-2.5-flash-lite",
+                embedding_output_dimensionality=getattr(self.settings, "embedding_dim", None),
             )
         elif provider == "openai_compatible":
             client = _OpenAIStyleProviderClient(
