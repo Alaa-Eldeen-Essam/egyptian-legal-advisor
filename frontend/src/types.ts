@@ -1,0 +1,43 @@
+export type RetrievalMode = 'hybrid' | 'documents' | 'web';
+export type ProviderChoice = 'auto' | 'mistral' | 'gemini';
+
+export interface ConversationSummary {
+  conversation_id: number;
+  title: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp?: string;
+  isStreaming?: boolean;
+  sources?: SourceItem[];
+}
+
+export interface SourceItem {
+  source_type?: 'document' | 'web';
+  title?: string;
+  source_url?: string;
+  file_name?: string;
+  page?: number;
+  article_number?: string;
+  law_number?: string;
+  law_year?: string;
+  court?: string;
+  decision_date?: string;
+  excerpt?: string;
+  score?: number;
+}
+
+export interface DocumentSummary {
+  document_id: number;
+  filename: string;
+  original_filename?: string;
+  page_count?: number;
+  chunk_count?: number;
+  extraction_mode?: string;
+  created_at?: string;
+}
