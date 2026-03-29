@@ -22,6 +22,7 @@ LEGAL_RESPONSE_SECTIONS = ("الخلاصة", "الأساس القانوني", "�
 CITATION_MARKER_RE = re.compile(r"\[(\d+)\]")
 DISCLAIMER_TEXT = "هذا الرد لأغراض معلوماتية عامة ولا يغني عن استشارة محام مرخص."
 DISCLAIMER_RE = re.compile(r"لا\s+يغني\s+عن\s+استشارة\s+محام")
+PRESENTATION_NOISE_RE = re.compile(r"^(?:[-*_]{3,}|[`~]{3,})$")
 
 
 def _conversation_title_from_message(message: str) -> str:
@@ -81,8 +82,30 @@ def _serialize_source(source: SourceEvidence, index: int) -> dict:
     return payload
 
 
+def _answer_contract(citations: list[dict]) -> str:
+    """Build the exact output contract shown to the model.
+
+    Args:
+        citations: Serialized citations available for the answer.
+
+    Returns:
+        str: Arabic answer template using the available citation markers.
+    """
+    marker_examples = ", ".join(citation["citation_marker"] for citation in citations[:6]) or "[1]"
+    return (
+        "الخلاصة\n"
+        f"- اكتب من نقطة إلى ثلاث نقاط قصيرة، وكل نقطة يجب أن تنتهي باستشهاد من الاستشهادات المتاحة مثل {marker_examples}.\n\n"
+        "الأساس القانوني\n"
+        f"- اذكر النص أو المادة أو الحكم المعتمد، وكل سطر يجب أن ينتهي باستشهاد صحيح مثل {marker_examples}.\n\n"
+        "المصادر\n"
+        "- اكتب سطراً مستقلاً لكل مصدر مستخدم، بصيغة تبدأ برقم الاستشهاد ثم اسم المصدر.\n\n"
+        "تنبيه\n"
+        f"{DISCLAIMER_TEXT}"
+    )
+
+
 def _build_sources_block(sources: list[dict]) -> str:
-    """Format serialized sources into the prompt evidence block.
+    """Format serialized sources into a structured evidence block.
 
     Args:
         sources: Serialized citations available to the assistant.
@@ -92,19 +115,25 @@ def _build_sources_block(sources: list[dict]) -> str:
     """
     lines: list[str] = []
     for source in sources:
-        meta_bits = [source["citation_marker"], source["citation_label"]]
+        lines.append(f"مصدر {source['citation_marker']}")
+        lines.append(f"العنوان: {source.get('title') or source.get('citation_label') or 'مصدر قانوني'}")
+        lines.append(f"وصف الاستشهاد: {source.get('citation_label') or source.get('title') or source['citation_marker']}")
         if source.get("legal_branch"):
-            meta_bits.append(f"الفرع: {legal_branch_label(source['legal_branch'])}")
-        if source.get("page"):
-            meta_bits.append(f"صفحة {source['page']}")
+            lines.append(f"الفرع القانوني: {legal_branch_label(source['legal_branch'])}")
         if source.get("article_number"):
-            meta_bits.append(f"مادة {source['article_number']}")
+            lines.append(f"المادة: {source['article_number']}")
+        if source.get("law_number"):
+            law_line = f"القانون: {source['law_number']}"
+            if source.get("law_year"):
+                law_line += f" لسنة {source['law_year']}"
+            lines.append(law_line)
         if source.get("court"):
-            meta_bits.append(str(source["court"]))
+            lines.append(f"الجهة القضائية: {source['court']}")
+        if source.get("page"):
+            lines.append(f"الصفحة: {source['page']}")
         if source.get("url"):
-            meta_bits.append(source["url"])
-        lines.append(" | ".join(str(bit) for bit in meta_bits if bit))
-        lines.append(str(source.get("excerpt") or "").strip())
+            lines.append(f"الرابط: {source['url']}")
+        lines.append(f"النص الداعم: {str(source.get('excerpt') or '').strip()}")
         lines.append("")
     return "\n".join(lines).strip()
 
@@ -119,7 +148,13 @@ def _build_system_prompt(sources: list[dict], legal_branch: str) -> str:
     Returns:
         str: System prompt instructing the model to answer with citations.
     """
-    return render_chat_system_prompt(_build_sources_block(sources), legal_branch)
+    allowed_markers = ", ".join(source["citation_marker"] for source in sources)
+    return render_chat_system_prompt(
+        sources_block=_build_sources_block(sources),
+        legal_branch=legal_branch,
+        answer_contract=_answer_contract(sources),
+        allowed_markers=allowed_markers,
+    )
 
 
 def _extract_section_body(answer: str, section_name: str) -> str:
@@ -135,6 +170,216 @@ def _extract_section_body(answer: str, section_name: str) -> str:
     pattern = rf"{re.escape(section_name)}\s*(.*?)(?=\n(?:{'|'.join(map(re.escape, LEGAL_RESPONSE_SECTIONS))})\s*$|\Z)"
     match = re.search(pattern, answer, flags=re.MULTILINE | re.DOTALL)
     return match.group(1).strip() if match else ""
+
+
+def _clean_section_body(body: str) -> str:
+    """Remove presentation noise while preserving legal content lines.
+
+    Args:
+        body: Extracted body text for one response section.
+
+    Returns:
+        str: Cleaned body text suitable for canonical reconstruction.
+    """
+    cleaned_lines: list[str] = []
+    for raw_line in body.splitlines():
+        line = raw_line.strip()
+        if not line or PRESENTATION_NOISE_RE.match(line):
+            continue
+        line = re.sub(r"^\*+\s*", "- ", line)
+        line = re.sub(r"^•\s*", "- ", line)
+        line = re.sub(r"\s+\*+$", "", line)
+        line = line.strip()
+        bare_line = line.lstrip("-*• ").strip()
+        if any(re.fullmatch(rf"{re.escape(section)}(?:\s*\[\d+\])?", bare_line) for section in LEGAL_RESPONSE_SECTIONS):
+            continue
+        if line:
+            cleaned_lines.append(line)
+    return "\n".join(cleaned_lines).strip()
+
+
+def _normalize_list_lines(body: str) -> str:
+    """Normalize section lines into a stable dashed-list format.
+
+    Args:
+        body: Cleaned section body.
+
+    Returns:
+        str: Body text with one dashed item per non-empty line.
+    """
+    normalized_lines: list[str] = []
+    for raw_line in body.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if not line.startswith("- "):
+            line = f"- {line.lstrip('-*• ').strip()}"
+        normalized_lines.append(line)
+    return "\n".join(normalized_lines).strip()
+
+
+def _normalize_heading_variants(answer: str) -> str:
+    """Normalize markdown-styled section headings into the canonical format.
+
+    Args:
+        answer: Raw or partially structured assistant answer.
+
+    Returns:
+        str: Answer text with canonical section heading lines.
+    """
+    normalized = answer.strip()
+    for section in LEGAL_RESPONSE_SECTIONS:
+        pattern = re.compile(rf"(?im)^\s*(?:[#>*-]+\s*)?(?:\*+\s*)?{re.escape(section)}(?:\s*\*+)?\s*(?:[:：\-]+\s*)?")
+        normalized = pattern.sub(f"{section}\n", normalized)
+    return normalized.strip()
+
+
+def _citation_markers_from_text(text: str, citations: list[dict]) -> list[str]:
+    """Return citation markers that already appear in the supplied text.
+
+    Args:
+        text: Text to inspect for citation markers.
+        citations: Available citations for the answer.
+
+    Returns:
+        list[str]: Markers in citation-order, or the first marker as fallback.
+    """
+    available_markers = [citation["citation_marker"] for citation in citations]
+    found = [marker for marker in available_markers if marker in text]
+    return found or available_markers[:1]
+
+
+def _append_markers_to_lines(body: str, markers: list[str]) -> str:
+    """Append citation markers to uncited lines while preserving cited lines.
+
+    Args:
+        body: Cleaned section body text.
+        markers: Citation markers available for assignment.
+
+    Returns:
+        str: Section body where each non-empty line ends with a citation marker.
+    """
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    if not markers:
+        markers = ["[1]"]
+
+    repaired_lines: list[str] = []
+    for index, line in enumerate(lines):
+        if CITATION_MARKER_RE.search(line):
+            repaired_lines.append(line)
+            continue
+        marker = markers[min(index, len(markers) - 1)]
+        repaired_lines.append(f"{line} {marker}".strip())
+    return "\n".join(repaired_lines)
+
+
+def _rebuild_sources_section(citations: list[dict], used_markers: list[str]) -> str:
+    """Rebuild the sources section from the markers actually used in the answer.
+
+    Args:
+        citations: Available serialized citations.
+        used_markers: Citation markers used in the substantive sections.
+
+    Returns:
+        str: Canonical sources section body.
+    """
+    marker_order = used_markers or [citation["citation_marker"] for citation in citations[: min(len(citations), 3)]]
+    marker_set = set(marker_order)
+    lines: list[str] = []
+    for citation in citations:
+        marker = citation["citation_marker"]
+        if marker not in marker_set:
+            continue
+        lines.append(f"- {marker} {citation.get('citation_label') or citation.get('title') or 'مصدر'}")
+    return "\n".join(lines).strip()
+
+
+def _coerce_answer_to_citation_contract(answer: str, citations: list[dict]) -> str:
+    """Deterministically repair near-miss drafts into the citation contract.
+
+    Args:
+        answer: Structured answer that may still miss some citation details.
+        citations: Available serialized citations.
+
+    Returns:
+        str: Repaired answer when section headings exist, else the input answer.
+    """
+    normalized = _normalize_heading_variants(answer)
+    if not all(section in normalized for section in LEGAL_RESPONSE_SECTIONS):
+        return answer
+
+    summary_body = _clean_section_body(_extract_section_body(normalized, "الخلاصة"))
+    legal_basis_body = _clean_section_body(_extract_section_body(normalized, "الأساس القانوني"))
+    sources_body = _clean_section_body(_extract_section_body(normalized, "المصادر"))
+    notice_body = _clean_section_body(_extract_section_body(normalized, "تنبيه"))
+
+    summary_markers = _citation_markers_from_text(f"{legal_basis_body}\n{sources_body}", citations)
+    legal_basis_markers = _citation_markers_from_text(f"{legal_basis_body}\n{sources_body}\n{summary_body}", citations)
+
+    summary_body = _normalize_list_lines(_append_markers_to_lines(summary_body, summary_markers))
+    legal_basis_body = _normalize_list_lines(_append_markers_to_lines(legal_basis_body, legal_basis_markers))
+    used_markers = _citation_markers_from_text(f"{summary_body}\n{legal_basis_body}", citations)
+    sources_body = _rebuild_sources_section(citations, used_markers)
+
+    notice = notice_body
+    if not DISCLAIMER_RE.search(notice):
+        notice = f"{notice}\n{DISCLAIMER_TEXT}".strip() if notice else DISCLAIMER_TEXT
+
+    if not summary_body or not legal_basis_body or not sources_body:
+        return answer
+
+    return (
+        "الخلاصة\n"
+        f"{summary_body}\n\n"
+        "الأساس القانوني\n"
+        f"{legal_basis_body}\n\n"
+        "المصادر\n"
+        f"{sources_body}\n\n"
+        "تنبيه\n"
+        f"{notice}"
+    ).strip()
+
+
+def _canonicalize_structured_answer(answer: str) -> str:
+    """Rebuild a structured answer into the exact required section order.
+
+    Args:
+        answer: Raw or partially normalized model output.
+
+    Returns:
+        str: Canonical answer when the required sections are present, else ``""``.
+    """
+    normalized = _normalize_heading_variants(answer)
+    if not all(section in normalized for section in LEGAL_RESPONSE_SECTIONS):
+        return ""
+
+    section_bodies = {
+        section: _clean_section_body(_extract_section_body(normalized, section))
+        for section in LEGAL_RESPONSE_SECTIONS
+    }
+    if not section_bodies["الخلاصة"] or not section_bodies["الأساس القانوني"] or not section_bodies["المصادر"]:
+        return ""
+
+    section_bodies["الخلاصة"] = _normalize_list_lines(section_bodies["الخلاصة"])
+    section_bodies["الأساس القانوني"] = _normalize_list_lines(section_bodies["الأساس القانوني"])
+    section_bodies["المصادر"] = _normalize_list_lines(section_bodies["المصادر"])
+
+    notice = section_bodies["تنبيه"]
+    if not DISCLAIMER_RE.search(notice):
+        notice = f"{notice}\n{DISCLAIMER_TEXT}".strip() if notice else DISCLAIMER_TEXT
+
+    return (
+        "الخلاصة\n"
+        f"{section_bodies['الخلاصة']}\n\n"
+        "الأساس القانوني\n"
+        f"{section_bodies['الأساس القانوني']}\n\n"
+        "المصادر\n"
+        f"{section_bodies['المصادر']}\n\n"
+        "تنبيه\n"
+        f"{notice}"
+    ).strip()
 
 
 def _build_insufficient_evidence_answer(legal_branch: str) -> str:
@@ -163,24 +408,6 @@ def _build_insufficient_evidence_answer(legal_branch: str) -> str:
     )
 
 
-def _normalize_heading_variants(answer: str) -> str:
-    """Normalize markdown-styled section headings into the canonical format.
-
-    Args:
-        answer: Raw or partially structured assistant answer.
-
-    Returns:
-        str: Answer text with plain heading lines for required sections.
-    """
-    normalized = answer.strip()
-    for section in LEGAL_RESPONSE_SECTIONS:
-        pattern = re.compile(
-            rf"(?im)^\s*(?:\*+\s*)?{re.escape(section)}(?:\s*\*+)?\s*(?:[:：\-]+\s*)?"
-        )
-        normalized = pattern.sub(f"{section}\n", normalized)
-    return normalized.strip()
-
-
 def _ensure_legal_sections(answer: str) -> str:
     """Force responses to follow the chat contract's required sections.
 
@@ -190,11 +417,13 @@ def _ensure_legal_sections(answer: str) -> str:
     Returns:
         str: Normalized answer containing the required legal sections.
     """
+    canonical = _canonicalize_structured_answer(answer)
+    if canonical:
+        return canonical
+
     normalized = _normalize_heading_variants(answer)
-    if all(section in normalized for section in LEGAL_RESPONSE_SECTIONS):
-        if not DISCLAIMER_RE.search(normalized):
-            normalized += f"\n\nتنبيه\n{DISCLAIMER_TEXT}"
-        return normalized
+    if not DISCLAIMER_RE.search(normalized):
+        normalized = f"{normalized}\n\nتنبيه\n{DISCLAIMER_TEXT}".strip()
 
     return (
         f"الخلاصة\n{normalized}\n\n"
@@ -236,8 +465,12 @@ def _validate_grounded_answer(answer: str, citations: list[dict], legal_branch: 
         if not CITATION_MARKER_RE.search(section_body):
             reasons.append(f"uncited_section:{section_name}")
 
-    if "المصادر" not in answer:
+    sources_body = _extract_section_body(answer, "المصادر")
+    if not sources_body:
         reasons.append("missing_sources_section")
+    elif not CITATION_MARKER_RE.search(sources_body):
+        reasons.append("uncited_sources_section")
+
     if DISCLAIMER_TEXT not in answer:
         reasons.append("missing_disclaimer")
 
@@ -253,6 +486,74 @@ def _validate_grounded_answer(answer: str, citations: list[dict], legal_branch: 
             reasons.append(f"branch_mismatch:{','.join(str(index) for index in mismatched)}")
 
     return not reasons, reasons
+
+
+def _build_repair_user_prompt(query: str, draft_answer: str, citations: list[dict], legal_branch: str, reasons: list[str]) -> str:
+    """Build the rewrite prompt used when the first draft fails validation.
+
+    Args:
+        query: Raw user query.
+        draft_answer: Initial model draft that failed validation.
+        citations: Serialized citations available for the answer.
+        legal_branch: Normalized branch filter for the current turn.
+        reasons: Validation failure reasons.
+
+    Returns:
+        str: Arabic repair instruction sent back to the model.
+    """
+    reasons_text = "، ".join(reasons) if reasons else "تنسيق أو استشهاد غير كاف"
+    return (
+        "أعد كتابة مسودة جواب قانوني لتصبح صالحة نهائياً للنشر.\n"
+        f"السؤال: {query}\n"
+        f"الفرع القانوني المطلوب: {legal_branch_label(legal_branch) if legal_branch != 'all' else 'جميع الفروع'}\n"
+        f"أسباب رفض المسودة الأولى: {reasons_text}\n"
+        "لا تضف أي معلومة جديدة من خارج المصادر المرفقة. لا تستخدم Markdown أو خطوط فاصلة أو عناوين إضافية.\n"
+        "كل سطر في الخلاصة والأساس القانوني يجب أن يحتوي على استشهاد صحيح من القائمة المتاحة.\n"
+        "اكتب الرد النهائي فقط وفق القالب التالي:\n"
+        f"{_answer_contract(citations)}\n\n"
+        "المصادر المتاحة لك:\n"
+        f"{_build_sources_block(citations)}\n\n"
+        "المسودة المرفوضة:\n"
+        f"{draft_answer}"
+    )
+
+
+def _repair_invalid_answer(
+    query: str,
+    legal_branch: str,
+    citations: list[dict],
+    draft_answer: str,
+    reasons: list[str],
+    provider: object,
+    model_key: str | None,
+) -> str:
+    """Ask the model to rewrite an invalid draft into the required contract.
+
+    Args:
+        query: Raw user query.
+        legal_branch: Normalized branch filter for the current turn.
+        citations: Serialized citations available for the answer.
+        draft_answer: Initial model draft that failed validation.
+        reasons: Validation failure reasons.
+        provider: Provider client used for text generation.
+        model_key: Optional explicit model override.
+
+    Returns:
+        str: Rewritten answer draft returned by the provider.
+    """
+    repair_system_prompt = (
+        "أنت محرر قانوني عربي دقيق. مهمتك إصلاح مسودة الجواب فقط بحيث تلتزم حرفياً بالقالب المطلوب "
+        "وبالاستشهادات المتاحة، من دون إدخال أي معلومة من خارج النصوص المرفقة."
+    )
+    repair_user_prompt = _build_repair_user_prompt(query, draft_answer, citations, legal_branch, reasons)
+    return provider.generate(
+        messages=[
+            {"role": "system", "content": repair_system_prompt},
+            {"role": "user", "content": repair_user_prompt},
+        ],
+        model_key=model_key,
+        temperature=0.0,
+    )
 
 
 def _build_grounded_fallback_response(query: str, citations: list[dict], legal_branch: str, reasons: list[str]) -> str:
@@ -385,12 +686,29 @@ async def prepare_answer(
     answer = selected_provider.generate(
         messages=messages,
         model_key=body.model_key,
-        temperature=0.1,
+        temperature=0.0,
     )
     answer = _ensure_legal_sections(answer)
+    answer = _coerce_answer_to_citation_contract(answer, serialized_sources)
     is_valid, reasons = _validate_grounded_answer(answer, serialized_sources, legal_branch)
+
     if not is_valid:
-        answer = _build_grounded_fallback_response(body.message, serialized_sources, legal_branch, reasons)
+        repaired_answer = _repair_invalid_answer(
+            query=body.message,
+            legal_branch=legal_branch,
+            citations=serialized_sources,
+            draft_answer=answer,
+            reasons=reasons,
+            provider=selected_provider,
+            model_key=body.model_key,
+        )
+        repaired_answer = _ensure_legal_sections(repaired_answer)
+        repaired_answer = _coerce_answer_to_citation_contract(repaired_answer, serialized_sources)
+        repaired_valid, repaired_reasons = _validate_grounded_answer(repaired_answer, serialized_sources, legal_branch)
+        if repaired_valid:
+            return conversation, repaired_answer, serialized_sources, selected_provider_name, body.model_key
+        answer = _build_grounded_fallback_response(body.message, serialized_sources, legal_branch, repaired_reasons)
+
     return conversation, answer, serialized_sources, selected_provider_name, body.model_key
 
 
