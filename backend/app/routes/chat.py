@@ -24,11 +24,24 @@ async def stream_chat(
     body: ChatStreamRequest,
     db: Session = Depends(get_db),
 ):
-    """Stream a chat answer over SSE and persist the completed turn."""
+    """Stream a chat answer over SSE and persist the completed turn.
+
+    Args:
+        body: Validated chat request payload.
+        db: Request-scoped database session.
+
+    Returns:
+        StreamingResponse: SSE response yielding ``delta``, ``done``, or
+        ``error`` events.
+    """
     provider_manager = ProviderManager(get_settings())
 
     async def event_stream():
-        """Yield incremental answer chunks followed by final metadata."""
+        """Yield incremental answer chunks followed by final metadata.
+
+        Yields:
+            str: Encoded server-sent event frames.
+        """
         try:
             conversation, answer, citations, provider_used, model_key = await prepare_answer(
                 db=db,

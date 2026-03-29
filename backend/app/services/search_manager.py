@@ -104,7 +104,11 @@ class SearchManager:
     """Search trusted legal websites using a backend fallback chain."""
 
     def __init__(self, settings: Any) -> None:
-        """Initialize the search manager from application settings."""
+        """Initialize the search manager from application settings.
+
+        Args:
+            settings: Loaded application settings object.
+        """
         self.settings = settings
         self.allowed_domains = _normalize_domains(
             getattr(settings, "allowed_domains", None)
@@ -126,14 +130,28 @@ class SearchManager:
         self.duckduckgo_api_url = getattr(settings, "duckduckgo_api_url", "https://html.duckduckgo.com/html/")
 
     def _allowed_result(self, result: SearchResult) -> bool:
-        """Return whether a search result is inside the allowlisted domains."""
+        """Return whether a search result is inside the allowlisted domains.
+
+        Args:
+            result: Normalized search result candidate.
+
+        Returns:
+            bool: ``True`` when the result hostname is allowlisted.
+        """
         domain = urlparse(result.url or "").netloc.lower()
         if not domain:
             return False
         return any(_host_matches(domain, allowed) for allowed in self.allowed_domains)
 
     def _filter_results(self, results: list[SearchResult]) -> list[SearchResult]:
-        """Filter out disallowed domains and duplicate URLs."""
+        """Filter out disallowed domains and duplicate URLs.
+
+        Args:
+            results: Raw normalized results from a search backend.
+
+        Returns:
+            list[SearchResult]: Filtered result set ready for retrieval.
+        """
         seen_urls: set[str] = set()
         filtered: list[SearchResult] = []
         for result in results:
@@ -147,7 +165,14 @@ class SearchManager:
         return filtered
 
     def _search_serper(self, query: str) -> list[SearchResult]:
-        """Search via Serper when an API key is configured."""
+        """Search via Serper when an API key is configured.
+
+        Args:
+            query: User search query.
+
+        Returns:
+            list[SearchResult]: Normalized results from Serper.
+        """
         if not self.serper_api_key:
             return []
         data = _request_json(
@@ -169,7 +194,14 @@ class SearchManager:
         return results
 
     def _search_bing(self, query: str) -> list[SearchResult]:
-        """Search via Bing when an API key is configured."""
+        """Search via Bing when an API key is configured.
+
+        Args:
+            query: User search query.
+
+        Returns:
+            list[SearchResult]: Normalized results from Bing.
+        """
         if not self.bing_api_key:
             return []
         url = f"{self.bing_api_url}?{urlencode({'q': query, 'count': self.search_max_results})}"
@@ -188,7 +220,14 @@ class SearchManager:
         return results
 
     def _search_duckduckgo(self, query: str) -> list[SearchResult]:
-        """Search DuckDuckGo HTML results as the last discovery fallback."""
+        """Search DuckDuckGo HTML results as the last discovery fallback.
+
+        Args:
+            query: User search query.
+
+        Returns:
+            list[SearchResult]: Normalized results from DuckDuckGo.
+        """
         html = _request_text(
             f"{self.duckduckgo_api_url}?{urlencode({'q': query})}",
             headers={"User-Agent": "Mozilla/5.0"},
@@ -220,7 +259,15 @@ class SearchManager:
         return results
 
     async def search(self, query: str) -> list[SearchResult]:
-        """Search backends in order and return the first filtered result set."""
+        """Search backends in order and return the first filtered result set.
+
+        Args:
+            query: User search query.
+
+        Returns:
+            list[SearchResult]: Filtered results from the first backend that
+            yields allowlisted matches.
+        """
         query = (query or "").strip()
         if not query:
             return []

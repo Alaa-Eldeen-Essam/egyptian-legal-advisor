@@ -30,7 +30,22 @@ WHITESPACE_RE = re.compile(r"\s+")
 
 @dataclass
 class SourceEvidence:
-    """Evidence returned from local retrieval or official web retrieval."""
+    """Evidence returned from local retrieval or official web retrieval.
+
+    Attributes:
+        kind: Source origin, either ``document`` or ``web``.
+        title: Human-readable source title.
+        citation_label: Short label shown beside the citation marker.
+        excerpt: Supporting source excerpt.
+        page: Document page number when available.
+        article_number: Detected article number when available.
+        law_number: Detected law number when available.
+        law_year: Detected law year when available.
+        court: Court name when the source is case law.
+        url: Canonical web URL for web sources.
+        document_id: Uploaded-document id for local sources.
+        score: Retrieval or lexical score when available.
+    """
 
     kind: str
     title: str
@@ -46,7 +61,11 @@ class SourceEvidence:
     score: float | None = None
 
     def to_message_citation(self) -> dict:
-        """Convert evidence into the persisted message-citation schema."""
+        """Convert evidence into the persisted message-citation schema.
+
+        Returns:
+            dict: Serialized citation payload stored on assistant messages.
+        """
         return {
             "kind": self.kind,
             "source_type": self.kind,
@@ -112,7 +131,18 @@ def retrieve_local_sources(
     document_ids: list[int] | None = None,
     app_settings: Settings | None = None,
 ) -> list[SourceEvidence]:
-    """Retrieve the strongest matching evidence from uploaded documents."""
+    """Retrieve the strongest matching evidence from uploaded documents.
+
+    Args:
+        db: Request-scoped database session.
+        query: User query to retrieve evidence for.
+        provider_manager: Provider resolver used for embeddings.
+        document_ids: Optional subset of uploaded documents to search.
+        app_settings: Optional settings override used mainly in tests.
+
+    Returns:
+        list[SourceEvidence]: Retrieved evidence ordered by relevance.
+    """
     config = app_settings or settings
     filters = _extract_filters(query)
     _, embedding_provider = provider_manager.get_embedding_provider()
@@ -174,7 +204,18 @@ async def _fetch_url_text(
     provider_manager: ProviderManager,
     app_settings: Settings | None = None,
 ) -> tuple[str, str]:
-    """Fetch, extract, and cache text from an allowlisted legal URL."""
+    """Fetch, extract, and cache text from an allowlisted legal URL.
+
+    Args:
+        db: Request-scoped database session.
+        url: Canonical source URL to fetch.
+        title: Source title discovered during search.
+        provider_manager: Provider resolver used when PDFs require vision.
+        app_settings: Optional settings override used mainly in tests.
+
+    Returns:
+        tuple[str, str]: Extracted text and resolved title.
+    """
     config = app_settings or settings
     now = datetime.now(timezone.utc)
     cached = db.scalar(select(WebCacheEntry).where(WebCacheEntry.url == url))
@@ -237,7 +278,17 @@ async def retrieve_web_sources(
     provider_manager: ProviderManager,
     app_settings: Settings | None = None,
 ) -> list[SourceEvidence]:
-    """Search official web sources and return the best supporting passages."""
+    """Search official web sources and return the best supporting passages.
+
+    Args:
+        db: Request-scoped database session.
+        query: User query to search official sources for.
+        provider_manager: Provider resolver used when PDFs require vision.
+        app_settings: Optional settings override used mainly in tests.
+
+    Returns:
+        list[SourceEvidence]: Best web-derived evidence passages.
+    """
     config = app_settings or settings
     manager = SearchManager(config)
     search_results = await manager.search(query)

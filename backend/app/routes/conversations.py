@@ -11,7 +11,14 @@ router = APIRouter(prefix="/api/chat/conversations", tags=["conversations"])
 
 
 def _to_summary(conversation: Conversation) -> ConversationSummary:
-    """Convert a conversation ORM row into the sidebar summary payload."""
+    """Convert a conversation ORM row into the sidebar summary payload.
+
+    Args:
+        conversation: Conversation ORM instance fetched from the database.
+
+    Returns:
+        ConversationSummary: Serialized sidebar summary object.
+    """
     return ConversationSummary(
         id=conversation.id,
         title=conversation.title,
@@ -22,14 +29,32 @@ def _to_summary(conversation: Conversation) -> ConversationSummary:
 
 @router.get("")
 def list_conversations(db: Session = Depends(get_db)) -> dict:
-    """Return all saved conversations ordered by most recent activity."""
+    """Return all saved conversations ordered by most recent activity.
+
+    Args:
+        db: Request-scoped database session.
+
+    Returns:
+        dict: JSON object with a ``conversations`` list.
+    """
     conversations = db.scalars(select(Conversation).order_by(Conversation.updated_at.desc())).all()
     return {"conversations": [_to_summary(item) for item in conversations]}
 
 
 @router.get("/{conversation_id}", response_model=ConversationDetail)
 def get_conversation(conversation_id: int, db: Session = Depends(get_db)) -> ConversationDetail:
-    """Return one conversation together with its ordered message history."""
+    """Return one conversation together with its ordered message history.
+
+    Args:
+        conversation_id: Target conversation primary key.
+        db: Request-scoped database session.
+
+    Returns:
+        ConversationDetail: Serialized conversation and message history.
+
+    Raises:
+        HTTPException: If the conversation does not exist.
+    """
     conversation = db.get(Conversation, conversation_id)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
@@ -61,7 +86,19 @@ def rename_conversation(
     body: ConversationUpdateRequest,
     db: Session = Depends(get_db),
 ) -> dict:
-    """Rename an existing conversation."""
+    """Rename an existing conversation.
+
+    Args:
+        conversation_id: Target conversation primary key.
+        body: Validated rename payload.
+        db: Request-scoped database session.
+
+    Returns:
+        dict: JSON object containing the updated conversation summary.
+
+    Raises:
+        HTTPException: If the conversation does not exist.
+    """
     conversation = db.get(Conversation, conversation_id)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
@@ -73,7 +110,18 @@ def rename_conversation(
 
 @router.delete("/{conversation_id}")
 def delete_conversation(conversation_id: int, db: Session = Depends(get_db)) -> dict:
-    """Delete a conversation and all of its persisted messages."""
+    """Delete a conversation and all of its persisted messages.
+
+    Args:
+        conversation_id: Target conversation primary key.
+        db: Request-scoped database session.
+
+    Returns:
+        dict: JSON object confirming deletion.
+
+    Raises:
+        HTTPException: If the conversation does not exist.
+    """
     conversation = db.get(Conversation, conversation_id)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")

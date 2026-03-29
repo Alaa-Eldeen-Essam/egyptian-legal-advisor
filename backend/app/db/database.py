@@ -16,7 +16,11 @@ class Base(DeclarativeBase):
 
 
 def get_db() -> Generator[Session, None, None]:
-    """Yield a database session for the lifetime of a request."""
+    """Yield a database session for the lifetime of a request.
+
+    Yields:
+        Session: Open SQLAlchemy session bound to the configured engine.
+    """
     db = SessionLocal()
     try:
         yield db
@@ -25,7 +29,11 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def init_db() -> None:
-    """Create required extensions and tables if they do not already exist."""
+    """Create required extensions and tables if they do not already exist.
+
+    Returns:
+        None
+    """
     from app import models  # noqa: F401
 
     with engine.begin() as connection:

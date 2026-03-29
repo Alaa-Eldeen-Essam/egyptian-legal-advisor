@@ -34,7 +34,14 @@ IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg"}
 
 @dataclass
 class ExtractionResult:
-    """Normalized extraction output before chunking and embedding."""
+    """Normalized extraction output before chunking and embedding.
+
+    Attributes:
+        text: Full merged extracted text.
+        page_count: Number of processed pages.
+        extraction_mode: ``native`` or ``vision`` depending on extraction path.
+        page_texts: Per-page extracted text segments.
+    """
 
     text: str
     page_count: int
@@ -91,7 +98,21 @@ def extract_text_from_payload(
     provider_manager: ProviderManager,
     app_settings: Settings | None = None,
 ) -> ExtractionResult:
-    """Extract text from uploaded files using native parsing or model vision."""
+    """Extract text from uploaded files using native parsing or model vision.
+
+    Args:
+        payload: Raw uploaded file bytes.
+        filename: Original uploaded filename.
+        content_type: Uploaded MIME type when available.
+        provider_manager: Provider resolver used for image-based extraction.
+        app_settings: Optional settings override used mainly in tests.
+
+    Returns:
+        ExtractionResult: Normalized extracted text and page metadata.
+
+    Raises:
+        HTTPException: If the file type is unsupported.
+    """
     config = app_settings or settings
     lower_name = filename.lower()
     suffix = Path(lower_name).suffix
@@ -189,7 +210,17 @@ def _extract_metadata(text: str, title: str, page: int | None) -> dict:
 
 
 def build_chunks(text: str, title: str, page_texts: list[str], app_settings: Settings | None = None) -> list[dict]:
-    """Build chunk payloads using legal headings before token-window fallback."""
+    """Build chunk payloads using legal headings before token-window fallback.
+
+    Args:
+        text: Full extracted text for the document.
+        title: Human-readable document title.
+        page_texts: Per-page extracted text segments when available.
+        app_settings: Optional settings override used mainly in tests.
+
+    Returns:
+        list[dict]: Chunk payloads with text and extracted metadata.
+    """
     config = app_settings or settings
     results: list[dict] = []
     if page_texts:
@@ -217,7 +248,14 @@ def _ensure_upload_dir() -> Path:
 
 
 def list_documents(db: Session) -> list[DocumentItem]:
-    """Return indexed documents as API-facing metadata objects."""
+    """Return indexed documents as API-facing metadata objects.
+
+    Args:
+        db: Request-scoped database session.
+
+    Returns:
+        list[DocumentItem]: Serialized document metadata records.
+    """
     stmt = select(Document).order_by(Document.created_at.desc())
     documents = db.scalars(stmt).all()
     return [
@@ -238,7 +276,18 @@ def list_documents(db: Session) -> list[DocumentItem]:
 
 
 def delete_document(db: Session, document_id: int) -> None:
-    """Delete a document record and remove its stored source file."""
+    """Delete a document record and remove its stored source file.
+
+    Args:
+        db: Request-scoped database session.
+        document_id: Target document primary key.
+
+    Returns:
+        None
+
+    Raises:
+        HTTPException: If the document does not exist.
+    """
     document = db.get(Document, document_id)
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found")
@@ -255,7 +304,17 @@ def ingest_uploads(
     provider_manager: ProviderManager,
     app_settings: Settings | None = None,
 ) -> DocumentUploadResponse:
-    """Ingest uploaded files into the document and chunk tables."""
+    """Ingest uploaded files into the document and chunk tables.
+
+    Args:
+        db: Request-scoped database session.
+        uploads: Uploaded files received from FastAPI.
+        provider_manager: Provider resolver used for embeddings and vision.
+        app_settings: Optional settings override used mainly in tests.
+
+    Returns:
+        DocumentUploadResponse: Aggregate ingest summary for the request.
+    """
     config = app_settings or settings
     _, embedding_provider = provider_manager.get_embedding_provider()
     created_documents: list[Document] = []

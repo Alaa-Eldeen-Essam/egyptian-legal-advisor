@@ -18,14 +18,33 @@ settings = get_settings()
 
 
 def _conversation_title_from_message(message: str) -> str:
-    """Build a short conversation title from the user's first message."""
+    """Build a short conversation title from the user's first message.
+
+    Args:
+        message: Raw first user message.
+
+    Returns:
+        str: Trimmed conversation title suitable for the sidebar.
+    """
     title = message.strip().splitlines()[0]
     title = title[:60]
     return title or "محادثة جديدة"
 
 
 def get_or_create_conversation(db: Session, conversation_id: int | None, first_message: str | None = None) -> Conversation:
-    """Fetch an existing conversation or create a new one for this turn."""
+    """Fetch an existing conversation or create a new one for this turn.
+
+    Args:
+        db: Request-scoped database session.
+        conversation_id: Existing conversation id, if the turn should append.
+        first_message: User message used when creating a new conversation.
+
+    Returns:
+        Conversation: Existing or newly created conversation row.
+
+    Raises:
+        HTTPException: If ``conversation_id`` is provided but not found.
+    """
     if conversation_id is not None:
         conversation = db.get(Conversation, conversation_id)
         if conversation is None:
@@ -40,7 +59,15 @@ def get_or_create_conversation(db: Session, conversation_id: int | None, first_m
 
 
 def _serialize_source(source: SourceEvidence, index: int) -> dict:
-    """Normalize a source into the citation payload stored on assistant messages."""
+    """Normalize a source into the citation payload stored on assistant messages.
+
+    Args:
+        source: Evidence object produced by retrieval.
+        index: One-based citation index used in the answer.
+
+    Returns:
+        dict: Citation payload stored on the assistant message.
+    """
     payload = source.to_message_citation()
     payload["index"] = index
     payload["citation_marker"] = f"[{index}]"
@@ -48,7 +75,14 @@ def _serialize_source(source: SourceEvidence, index: int) -> dict:
 
 
 def _build_system_prompt(sources: list[dict]) -> str:
-    """Assemble the Arabic legal-answer prompt with attached evidence."""
+    """Assemble the Arabic legal-answer prompt with attached evidence.
+
+    Args:
+        sources: Serialized citations available to the assistant.
+
+    Returns:
+        str: System prompt instructing the model to answer with citations.
+    """
     lines = [
         "أنت مساعد قانوني مصري متخصص.",
         "أجب بالعربية الفصحى فقط ما لم يطلب المستخدم غير ذلك.",
@@ -75,7 +109,14 @@ def _build_system_prompt(sources: list[dict]) -> str:
 
 
 def _ensure_legal_sections(answer: str) -> str:
-    """Force responses to follow the chat contract's required sections."""
+    """Force responses to follow the chat contract's required sections.
+
+    Args:
+        answer: Raw model output.
+
+    Returns:
+        str: Normalized answer containing the required legal sections.
+    """
     sections = ["الخلاصة", "الأساس القانوني", "المصادر", "تنبيه"]
     normalized = answer.strip()
     if all(section in normalized for section in sections):
@@ -97,7 +138,18 @@ async def prepare_answer(
     provider_manager: ProviderManager,
     app_settings: Settings | None = None,
 ) -> tuple[Conversation, str, list[dict], str, str | None]:
-    """Retrieve evidence and generate the final grounded legal answer."""
+    """Retrieve evidence and generate the final grounded legal answer.
+
+    Args:
+        db: Request-scoped database session.
+        body: Validated chat request payload.
+        provider_manager: Provider resolver for chat, embedding, and vision.
+        app_settings: Optional settings override used mainly in tests.
+
+    Returns:
+        tuple[Conversation, str, list[dict], str, str | None]: Conversation row,
+        final answer text, serialized citations, provider name, and model key.
+    """
     config = app_settings or settings
     conversation = get_or_create_conversation(db, body.conversation_id, body.message)
 
@@ -165,7 +217,21 @@ def persist_chat_turn(
     model_key: str | None,
     retrieval_mode: str,
 ) -> tuple[Message, Message]:
-    """Persist the user message and assistant answer as one chat turn."""
+    """Persist the user message and assistant answer as one chat turn.
+
+    Args:
+        db: Request-scoped database session.
+        conversation: Conversation row receiving the new turn.
+        user_message: Raw user prompt text.
+        answer: Final assistant answer text.
+        citations: Serialized citations attached to the answer.
+        provider_used: Provider name used for generation.
+        model_key: Concrete model used for generation, if specified.
+        retrieval_mode: Retrieval mode used for this turn.
+
+    Returns:
+        tuple[Message, Message]: Persisted user and assistant message rows.
+    """
     user_record = Message(
         conversation_id=conversation.id,
         role="user",
@@ -195,11 +261,27 @@ def persist_chat_turn(
 
 
 def encode_sse(event: str, data: dict) -> str:
-    """Encode a server-sent event frame."""
+    """Encode a server-sent event frame.
+
+    Args:
+        event: SSE event name such as ``delta`` or ``done``.
+        data: JSON-serializable payload for the event.
+
+    Returns:
+        str: Text/event-stream frame ready to send to the client.
+    """
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
 def chunk_answer_for_stream(answer: str, chunk_size: int = 60) -> Iterable[str]:
-    """Split a long answer into smaller chunks for SSE streaming."""
+    """Split a long answer into smaller chunks for SSE streaming.
+
+    Args:
+        answer: Final assistant answer text.
+        chunk_size: Maximum character count per streamed chunk.
+
+    Yields:
+        str: Consecutive chunks of the assistant answer.
+    """
     for index in range(0, len(answer), chunk_size):
         yield answer[index : index + chunk_size]

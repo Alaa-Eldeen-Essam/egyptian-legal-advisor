@@ -9,7 +9,17 @@ RetrievalModeLiteral = Literal["hybrid", "documents", "web"]
 
 
 class ChatStreamRequest(BaseModel):
-    """Incoming payload for a streamed chat request."""
+    """Payload for a streamed chat request.
+
+    Attributes:
+        message: User prompt that should be answered by the legal assistant.
+        conversation_id: Existing conversation id to append to. When omitted,
+            the backend creates a new conversation.
+        retrieval_mode: Evidence strategy to use before generation.
+        provider: Generation provider to use, or ``auto`` to defer to config.
+        model_key: Optional explicit model override for the chosen provider.
+        document_ids: Optional subset of uploaded documents to search.
+    """
 
     model_config = ConfigDict(protected_namespaces=())
 
@@ -22,13 +32,31 @@ class ChatStreamRequest(BaseModel):
 
 
 class ConversationUpdateRequest(BaseModel):
-    """Payload used to rename an existing conversation."""
+    """Payload used to rename an existing conversation.
+
+    Attributes:
+        title: New conversation title shown in the sidebar.
+    """
 
     title: str = Field(min_length=1, max_length=255)
 
 
 class SourceItem(BaseModel):
-    """Structured citation data returned to the frontend."""
+    """Structured citation metadata returned to the frontend.
+
+    Attributes:
+        kind: Source origin, either an uploaded document or a web page.
+        title: Human-readable title for the cited source.
+        citation_label: Short label shown beside the citation marker.
+        excerpt: Evidence excerpt used to support the answer.
+        page: Source page number when available.
+        article_number: Referenced legal article number when detected.
+        law_number: Referenced law number when detected.
+        law_year: Referenced law year when detected.
+        court: Court name when the source is case law.
+        url: Canonical URL for web citations.
+        document_id: Internal uploaded-document identifier when relevant.
+    """
 
     kind: Literal["document", "web"]
     title: str
@@ -44,7 +72,14 @@ class SourceItem(BaseModel):
 
 
 class ConversationSummary(BaseModel):
-    """Compact conversation metadata for the sidebar list."""
+    """Compact conversation metadata for sidebar listings.
+
+    Attributes:
+        id: Primary key of the conversation.
+        title: Display title shown in the conversation rail.
+        created_at: Timestamp when the conversation was created.
+        updated_at: Timestamp of the latest persisted change.
+    """
 
     id: int
     title: str
@@ -53,7 +88,19 @@ class ConversationSummary(BaseModel):
 
 
 class MessageItem(BaseModel):
-    """Serialized chat message returned in conversation history."""
+    """Serialized chat message returned in conversation history.
+
+    Attributes:
+        id: Primary key of the message row.
+        role: Message role, typically ``user`` or ``assistant``.
+        content: Plain-text message content.
+        provider: Provider used for assistant generation, when applicable.
+        model_key: Concrete model used for the message, when captured.
+        retrieval_mode: Retrieval mode used for this turn.
+        citations_json: Raw citation payload persisted on the message row.
+        sources: Frontend-friendly alias of the citation payload.
+        created_at: Timestamp when the message was saved.
+    """
 
     model_config = ConfigDict(protected_namespaces=())
 
@@ -69,7 +116,15 @@ class MessageItem(BaseModel):
 
 
 class ConversationDetail(BaseModel):
-    """Full conversation payload including ordered messages."""
+    """Full conversation payload including ordered messages.
+
+    Attributes:
+        id: Primary key of the conversation.
+        title: Display title shown in the UI.
+        created_at: Timestamp when the conversation was created.
+        updated_at: Timestamp of the latest persisted change.
+        messages: Ordered message history for the conversation.
+    """
 
     id: int
     title: str
@@ -79,7 +134,20 @@ class ConversationDetail(BaseModel):
 
 
 class DocumentItem(BaseModel):
-    """Serialized document metadata for the upload drawer."""
+    """Serialized document metadata for the upload drawer.
+
+    Attributes:
+        id: Primary key of the document row.
+        filename: Stored filename on disk.
+        title: Human-readable document title.
+        mime_type: Uploaded content type.
+        source_kind: Source category, such as ``upload``.
+        source_url: Canonical URL when the source came from the web.
+        extraction_mode: Whether text came from native parsing or model vision.
+        page_count: Number of pages processed for the document.
+        chunk_count: Number of indexed chunks produced from the document.
+        created_at: Timestamp when the document was ingested.
+    """
 
     id: int
     filename: str
@@ -94,7 +162,14 @@ class DocumentItem(BaseModel):
 
 
 class DocumentUploadResponse(BaseModel):
-    """Summary returned after ingesting one or more uploads."""
+    """Summary returned after ingesting one or more uploads.
+
+    Attributes:
+        document_ids: Database ids created during the ingest request.
+        page_count: Total number of processed pages across all uploads.
+        chunk_count: Total number of stored chunks across all uploads.
+        extraction_mode: Highest extraction mode used in the ingest request.
+    """
 
     document_ids: list[int]
     page_count: int

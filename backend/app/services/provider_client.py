@@ -11,7 +11,15 @@ from typing import Any, Iterable
 
 @dataclass
 class VisionExtractionResult:
-    """Structured text extracted from one or more images by a model."""
+    """Structured text extracted from one or more images by a model.
+
+    Attributes:
+        provider: Provider name that handled the extraction request.
+        model_key: Concrete model used for the extraction.
+        text: Extracted plain text returned by the provider.
+        raw: Raw provider payload when retained for debugging.
+        images_processed: Number of images sent in the request.
+    """
 
     provider: str
     model_key: str | None
@@ -33,7 +41,16 @@ class _BaseProviderClient:
         model_key: str | None = None,
         temperature: float = 0.1,
     ) -> str:
-        """Generate a chat response for the given messages."""
+        """Generate a chat response for the given messages.
+
+        Args:
+            messages: Provider-normalized chat messages.
+            model_key: Optional explicit model override.
+            temperature: Sampling temperature for text generation.
+
+        Returns:
+            str: Generated assistant text.
+        """
         raise NotImplementedError
 
     def embed(
@@ -41,7 +58,15 @@ class _BaseProviderClient:
         texts: list[str],
         model_key: str | None = None,
     ) -> list[list[float]]:
-        """Return embedding vectors for the supplied texts."""
+        """Return embedding vectors for the supplied texts.
+
+        Args:
+            texts: Input strings to embed.
+            model_key: Optional explicit model override.
+
+        Returns:
+            list[list[float]]: Embedding vectors in provider order.
+        """
         raise NotImplementedError
 
     def extract_text_from_images(
@@ -50,11 +75,24 @@ class _BaseProviderClient:
         instruction: str,
         model_key: str | None = None,
     ) -> VisionExtractionResult:
-        """Extract text from images using a vision-capable model."""
+        """Extract text from images using a vision-capable model.
+
+        Args:
+            images: Raw image bytes to process.
+            instruction: Prompt instructing the model how to extract text.
+            model_key: Optional explicit model override.
+
+        Returns:
+            VisionExtractionResult: Structured extraction result.
+        """
         raise NotImplementedError
 
     def supports_vision(self) -> bool:
-        """Return whether this client can accept image inputs."""
+        """Return whether this client can accept image inputs.
+
+        Returns:
+            bool: ``True`` when the client has a usable vision-capable model.
+        """
         raise NotImplementedError
 
 
@@ -139,7 +177,17 @@ class _OpenAIStyleProviderClient(_BaseProviderClient):
         vision_model: str | None,
         default_temperature: float = 0.1,
     ) -> None:
-        """Store provider credentials and model defaults."""
+        """Store provider credentials and model defaults.
+
+        Args:
+            provider_name: External provider label used in errors and results.
+            api_key: Provider API key.
+            api_url: Base URL for the provider API.
+            chat_model: Default chat model.
+            embedding_model: Default embedding model.
+            vision_model: Default image-capable model.
+            default_temperature: Reserved default temperature for generation.
+        """
         self.provider_name = provider_name
         self.api_key = api_key or ""
         self.api_url = api_url.rstrip("/")
@@ -218,7 +266,16 @@ class _OpenAIStyleProviderClient(_BaseProviderClient):
         model_key: str | None = None,
         temperature: float = 0.1,
     ) -> str:
-        """Generate a response using the configured chat-completions endpoint."""
+        """Generate a response using the configured chat-completions endpoint.
+
+        Args:
+            messages: Provider-normalized chat messages.
+            model_key: Optional explicit model override.
+            temperature: Sampling temperature for text generation.
+
+        Returns:
+            str: Generated assistant text.
+        """
         model = _normalize_model(model_key, self.chat_model)
         payload = {
             "model": model,
@@ -233,7 +290,15 @@ class _OpenAIStyleProviderClient(_BaseProviderClient):
         texts: list[str],
         model_key: str | None = None,
     ) -> list[list[float]]:
-        """Embed text using the provider's embeddings endpoint."""
+        """Embed text using the provider's embeddings endpoint.
+
+        Args:
+            texts: Input strings to embed.
+            model_key: Optional explicit model override.
+
+        Returns:
+            list[list[float]]: Embedding vectors in provider order.
+        """
         model = _normalize_model(model_key, self.embedding_model)
         payload = {"model": model, "input": texts}
         data = self._post("/embeddings", payload)
@@ -245,7 +310,16 @@ class _OpenAIStyleProviderClient(_BaseProviderClient):
         instruction: str,
         model_key: str | None = None,
     ) -> VisionExtractionResult:
-        """Send image inputs through a vision-capable chat model."""
+        """Send image inputs through a vision-capable chat model.
+
+        Args:
+            images: Raw image bytes to process.
+            instruction: Prompt instructing the model how to extract text.
+            model_key: Optional explicit model override.
+
+        Returns:
+            VisionExtractionResult: Structured extraction result.
+        """
         model = _normalize_model(model_key, self.vision_model or self.chat_model)
         image_parts = []
         for image in images:
@@ -295,7 +369,16 @@ class _GeminiProviderClient(_BaseProviderClient):
         vision_model: str | None,
         default_temperature: float = 0.1,
     ) -> None:
-        """Store Gemini credentials and model defaults."""
+        """Store Gemini credentials and model defaults.
+
+        Args:
+            api_key: Gemini API key.
+            api_url: Base URL for the Gemini REST API.
+            chat_model: Default chat model.
+            embedding_model: Default embedding model.
+            vision_model: Default multimodal model for image extraction.
+            default_temperature: Reserved default temperature for generation.
+        """
         self.api_key = api_key or ""
         self.api_url = api_url.rstrip("/")
         self.chat_model = chat_model
@@ -402,7 +485,16 @@ class _GeminiProviderClient(_BaseProviderClient):
         model_key: str | None = None,
         temperature: float = 0.1,
     ) -> str:
-        """Generate text with a Gemini chat model."""
+        """Generate text with a Gemini chat model.
+
+        Args:
+            messages: Provider-normalized chat messages.
+            model_key: Optional explicit model override.
+            temperature: Sampling temperature for text generation.
+
+        Returns:
+            str: Generated assistant text.
+        """
         model = _normalize_model(model_key, self.chat_model)
         system_instruction, contents = self._messages_to_request(messages)
         payload: dict[str, Any] = {
@@ -419,7 +511,15 @@ class _GeminiProviderClient(_BaseProviderClient):
         texts: list[str],
         model_key: str | None = None,
     ) -> list[list[float]]:
-        """Embed text using Gemini's embedding APIs."""
+        """Embed text using Gemini's embedding APIs.
+
+        Args:
+            texts: Input strings to embed.
+            model_key: Optional explicit model override.
+
+        Returns:
+            list[list[float]]: Embedding vectors in provider order.
+        """
         model = _normalize_model(model_key, self.embedding_model)
         url = self._request_url(model, "batchEmbedContents")
         requests = []
@@ -462,7 +562,16 @@ class _GeminiProviderClient(_BaseProviderClient):
         instruction: str,
         model_key: str | None = None,
     ) -> VisionExtractionResult:
-        """Extract text from images with a Gemini multimodal model."""
+        """Extract text from images with a Gemini multimodal model.
+
+        Args:
+            images: Raw image bytes to process.
+            instruction: Prompt instructing the model how to extract text.
+            model_key: Optional explicit model override.
+
+        Returns:
+            VisionExtractionResult: Structured extraction result.
+        """
         model = _normalize_model(model_key, self.vision_model or self.chat_model)
         parts: list[dict[str, Any]] = [{"text": instruction}]
         for image in images:
@@ -492,7 +601,11 @@ class ProviderManager:
     """Factory and resolver for generation, embedding, and vision providers."""
 
     def __init__(self, settings: Any) -> None:
-        """Initialize the provider registry from application settings."""
+        """Initialize the provider registry from application settings.
+
+        Args:
+            settings: Loaded application settings object.
+        """
         self.settings = settings
         self._clients: dict[str, _BaseProviderClient] = {}
 
@@ -569,12 +682,23 @@ class ProviderManager:
     def resolve_generation_provider(
         self, requested_provider: str | None
     ) -> tuple[str, _BaseProviderClient]:
-        """Resolve the provider used for answer generation."""
+        """Resolve the provider used for answer generation.
+
+        Args:
+            requested_provider: Explicit provider name or ``None``/``auto``.
+
+        Returns:
+            tuple[str, _BaseProviderClient]: Provider name and initialized client.
+        """
         provider = self._normalized_provider_name(requested_provider)
         return provider, self._client_for(provider)
 
     def get_embedding_provider(self) -> tuple[str, _BaseProviderClient]:
-        """Resolve the provider used for embedding generation."""
+        """Resolve the provider used for embedding generation.
+
+        Returns:
+            tuple[str, _BaseProviderClient]: Provider name and initialized client.
+        """
         provider = (
             getattr(self.settings, "default_embedding_provider", None)
             or getattr(self.settings, "default_provider", "mistral")
@@ -603,7 +727,11 @@ class ProviderManager:
         return candidates
 
     def get_vision_provider(self) -> tuple[str, _BaseProviderClient]:
-        """Resolve the preferred provider for image-based extraction."""
+        """Resolve the preferred provider for image-based extraction.
+
+        Returns:
+            tuple[str, _BaseProviderClient]: Provider name and initialized client.
+        """
         for provider in self._vision_provider_candidates():
             if provider not in self._supported_generation_names():
                 continue

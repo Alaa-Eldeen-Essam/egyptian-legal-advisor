@@ -24,14 +24,22 @@ app.add_middleware(
 
 @app.on_event("startup")
 def startup() -> None:
-    """Prepare upload storage and initialize the database schema."""
+    """Prepare local storage and initialize the database schema.
+
+    Returns:
+        None
+    """
     settings.upload_path.mkdir(parents=True, exist_ok=True)
     init_db()
 
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    """Return a simple readiness payload for local health checks."""
+    """Return a simple readiness payload for local health checks.
+
+    Returns:
+        dict[str, str]: Minimal status payload used by local smoke tests.
+    """
     return {"status": "ok"}
 
 
@@ -49,5 +57,9 @@ if frontend_dist.exists():
 else:
     @app.get("/")
     def root_redirect() -> RedirectResponse:
-        """Redirect the root path to the health endpoint in dev mode."""
+        """Redirect the root path to the health endpoint in dev mode.
+
+        Returns:
+            RedirectResponse: Redirect response pointing to ``/health``.
+        """
         return RedirectResponse(url="/health")

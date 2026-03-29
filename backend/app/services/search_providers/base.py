@@ -32,9 +32,22 @@ class SearchProvider:
     name = "base"
 
     def is_configured(self) -> bool:
-        """Return whether this provider has enough configuration to run."""
+        """Return whether this provider has enough configuration to run.
+
+        Returns:
+            bool: ``True`` when the provider can service search requests.
+        """
         return False
 
     async def search(self, query: str, max_results: int, timeout: float) -> List[SearchResult]:
-        """Search the provider and return normalized results."""
+        """Search the provider and return normalized results.
+
+        Args:
+            query: User search query.
+            max_results: Maximum number of results to return.
+            timeout: Request timeout in seconds.
+
+        Returns:
+            List[SearchResult]: Normalized provider results.
+        """
         raise NotImplementedError
