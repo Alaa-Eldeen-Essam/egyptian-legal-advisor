@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import io
 import re
@@ -18,7 +19,11 @@ from app.models import Chunk, Document
 from app.prompts import render_vision_instruction
 from app.schemas import DocumentItem, DocumentUploadResponse
 from app.services.provider_client import ProviderManager
-from app.utils.legal_branches import classify_legal_branch
+from app.utils.legal_branches import (
+    classify_legal_branch,
+    normalize_branch_filter,
+    normalize_legal_text,
+)
 
 
 settings = get_settings()
@@ -32,6 +37,58 @@ COURT_RE = re.compile(r"(محكمة النقض|المحكمة الدستورية
 DECISION_RE = re.compile(r"(?:الطعن|القضية)\s+رقم\s+([0-9/]+)")
 DATE_RE = re.compile(r"(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})")
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg"}
+DIGIT_TRANSLATION_TABLE = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+LAW_REFERENCE_PATTERNS = (
+    re.compile(
+        r"(?:القانون|قانون|القرار|قرار|المرسوم(?:\s+بقانون)?|مرسوم(?:\s+بقانون)?|اللائحة(?:\s+التنفيذية)?)\s+"
+        r"(?:رقم\s*)?(\d{1,5})\s+(?:لسنة|لعام)\s*(\d{4})"
+    ),
+    re.compile(r"رقم\s+(\d{1,5})\s+(?:لسنة|لعام)\s*(\d{4})"),
+)
+ARTICLE_NUMBER_PATTERNS = (
+    re.compile(r"(?:مادة|المادة)\s*(?:رقم\s*)?\(?\s*(\d{1,4})\s*\)?"),
+    re.compile(r"(?:البند|الفقرة)\s*(?:رقم\s*)?\(?\s*(\d{1,4})\s*\)?"),
+)
+ARTICLE_ORDINAL_PATTERNS = (
+    re.compile(r"(?:مادة|المادة)\s+(الأولى|الاولى|الأول|الاول|الثانية|الثالثة|الرابعة|الخامسة|السادسة|السابعة|الثامنة|التاسعة|العاشرة)"),
+)
+DECISION_NUMBER_PATTERNS = (
+    re.compile(r"(?:الطعن|الدعوى|القضية|الطلب|الحكم)\s+رقم\s+([0-9/\-]+)"),
+    re.compile(r"رقم\s+([0-9/\-]+)\s+(?:قضائية|لسنة)"),
+)
+DECISION_DATE_PATTERNS = (
+    re.compile(r"(?:جلسة|بتاريخ|صدر\s+في|الصادر\s+في)\s+(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})"),
+    DATE_RE,
+)
+ARTICLE_ORDINAL_MAP = {
+    normalize_legal_text("الأولى"): "1",
+    normalize_legal_text("الاولى"): "1",
+    normalize_legal_text("الأول"): "1",
+    normalize_legal_text("الاول"): "1",
+    normalize_legal_text("الثانية"): "2",
+    normalize_legal_text("الثالثة"): "3",
+    normalize_legal_text("الرابعة"): "4",
+    normalize_legal_text("الخامسة"): "5",
+    normalize_legal_text("السادسة"): "6",
+    normalize_legal_text("السابعة"): "7",
+    normalize_legal_text("الثامنة"): "8",
+    normalize_legal_text("التاسعة"): "9",
+    normalize_legal_text("العاشرة"): "10",
+}
+CANONICAL_COURTS = (
+    ("المحكمة الدستورية العليا", ("المحكمة الدستورية العليا", "الدستورية العليا")),
+    ("محكمة النقض", ("محكمة النقض",)),
+    ("المحكمة الإدارية العليا", ("المحكمة الإدارية العليا", "المحكمه الاداريه العليا")),
+    ("محكمة القضاء الإداري", ("محكمة القضاء الإداري", "محكمه القضاء الاداري")),
+    ("مجلس الدولة", ("مجلس الدولة",)),
+    ("محكمة الأسرة", ("محكمة الأسرة", "محكمة الاسرة", "محكمه الاسره")),
+    ("محكمة الجنايات", ("محكمة الجنايات", "محكمه الجنايات")),
+    ("محكمة الجنح", ("محكمة الجنح", "محكمه الجنح")),
+    ("محكمة الجنح المستأنفة", ("محكمة الجنح المستأنفة", "محكمه الجنح المستأنفه")),
+    ("المحكمة الاقتصادية", ("المحكمة الاقتصادية", "المحكمه الاقتصاديه")),
+    ("محكمة استئناف القاهرة", ("محكمة استئناف القاهرة", "محكمه استئناف القاهره")),
+    ("المحكمة العمالية", ("المحكمة العمالية", "المحكمه العماليه")),
+)
 
 
 @dataclass
@@ -184,24 +241,177 @@ def _sliding_chunks(text: str, chunk_size: int, overlap: int) -> list[str]:
     return chunks
 
 
+def _normalize_legal_search_text(text: str) -> str:
+    """Normalize digits and whitespace before metadata extraction.
+
+    Args:
+        text: Raw title or legal text.
+
+    Returns:
+        str: Search-friendly text with ASCII digits and collapsed whitespace.
+    """
+    normalized = (text or "").translate(DIGIT_TRANSLATION_TABLE)
+    normalized = normalized.replace("\u200f", " ").replace("\u200e", " ").replace("\xa0", " ")
+    return re.sub(r"\s+", " ", normalized).strip()
+
+
+def _extract_law_reference(text: str) -> tuple[str | None, str | None]:
+    """Extract a law or decision number with its reference year.
+
+    Args:
+        text: Combined title and chunk text.
+
+    Returns:
+        tuple[str | None, str | None]: Detected law number and law year.
+    """
+    search_text = _normalize_legal_search_text(text)
+    for pattern in LAW_REFERENCE_PATTERNS:
+        match = pattern.search(search_text)
+        if match:
+            return match.group(1), match.group(2)
+    return None, None
+
+
+def _extract_article_number(text: str) -> str | None:
+    """Extract a legal article number from numeric or ordinal headings.
+
+    Args:
+        text: Chunk text to inspect.
+
+    Returns:
+        str | None: Detected article number when present.
+    """
+    search_text = _normalize_legal_search_text(text)
+    for pattern in ARTICLE_NUMBER_PATTERNS:
+        match = pattern.search(search_text)
+        if match:
+            return match.group(1)
+    for pattern in ARTICLE_ORDINAL_PATTERNS:
+        match = pattern.search(search_text)
+        if not match:
+            continue
+        normalized_ordinal = normalize_legal_text(match.group(1))
+        if normalized_ordinal in ARTICLE_ORDINAL_MAP:
+            return ARTICLE_ORDINAL_MAP[normalized_ordinal]
+    return None
+
+
+def _extract_court_name(text: str) -> str | None:
+    """Extract a canonical court name from the title or chunk text.
+
+    Args:
+        text: Combined title and chunk text.
+
+    Returns:
+        str | None: Canonical court name when detected.
+    """
+    normalized = normalize_legal_text(text)
+    for canonical_name, variations in CANONICAL_COURTS:
+        if any(normalize_legal_text(variation) in normalized for variation in variations):
+            return canonical_name
+    return None
+
+
+def _extract_decision_number(text: str) -> str | None:
+    """Extract a decision, case, or appeal number from legal text.
+
+    Args:
+        text: Combined title and chunk text.
+
+    Returns:
+        str | None: Detected decision identifier.
+    """
+    search_text = _normalize_legal_search_text(text)
+    for pattern in DECISION_NUMBER_PATTERNS:
+        match = pattern.search(search_text)
+        if match:
+            return match.group(1)
+    return None
+
+
+def _extract_decision_date(text: str) -> str | None:
+    """Extract a decision date from legal text.
+
+    Args:
+        text: Combined title and chunk text.
+
+    Returns:
+        str | None: First detected legal date reference.
+    """
+    search_text = _normalize_legal_search_text(text)
+    for pattern in DECISION_DATE_PATTERNS:
+        match = pattern.search(search_text)
+        if match:
+            return match.group(1)
+    return None
+
+
+def _resolve_document_branch(
+    title: str,
+    full_text: str,
+    chunk_payloads: list[dict],
+    legal_branch_override: str | None,
+) -> tuple[str, str | None]:
+    """Resolve the stored document branch from override, full text, and chunks.
+
+    Args:
+        title: Human-readable document title.
+        full_text: Full extracted text for the document.
+        chunk_payloads: Candidate chunk payloads with metadata.
+        legal_branch_override: Manual branch override supplied by the upload UI.
+
+    Returns:
+        tuple[str, str | None]: Effective stored branch and the automatic branch
+        detected before any override was applied.
+    """
+    normalized_override = normalize_branch_filter(legal_branch_override)
+    if normalized_override != "all":
+        auto_branch = classify_legal_branch(title, full_text)
+        return normalized_override, auto_branch
+
+    auto_branch = classify_legal_branch(title, full_text)
+    chunk_branches = [
+        item["metadata"].get("legal_branch")
+        for item in chunk_payloads
+        if item.get("metadata", {}).get("legal_branch") not in {None, "general"}
+    ]
+    if not chunk_branches:
+        return auto_branch, auto_branch
+
+    branch_counts = Counter(chunk_branches)
+    best_branch, best_count = branch_counts.most_common(1)[0]
+    if auto_branch == "general" or best_branch == auto_branch or best_count >= 2:
+        return best_branch, auto_branch
+    return auto_branch, auto_branch
+
+
 def _extract_metadata(text: str, title: str, page: int | None) -> dict:
-    """Extract lightweight legal metadata from a chunk of text."""
+    """Extract legal metadata from a chunk using Arabic-aware heuristics.
+
+    Args:
+        text: Chunk text extracted from the source document.
+        title: Human-readable document title.
+        page: Page number for the chunk when available.
+
+    Returns:
+        dict: Chunk metadata used for retrieval, citations, and filtering.
+    """
     combined = f"{title}\n{text}"
-    law_match = LAW_NUMBER_RE.search(combined)
-    article_match = ARTICLE_RE.search(text)
-    court_match = COURT_RE.search(combined)
-    decision_match = DECISION_RE.search(combined)
-    date_match = DATE_RE.search(combined)
+    law_number, law_year = _extract_law_reference(combined)
+    article_number = _extract_article_number(text)
+    court_name = _extract_court_name(combined)
+    decision_number = _extract_decision_number(combined)
+    decision_date = _extract_decision_date(combined)
     metadata = {
         "title": title,
         "page": page,
-        "law_number": law_match.group(1) if law_match else None,
-        "law_year": law_match.group(2) if law_match else None,
-        "article_number": article_match.group(1) if article_match else None,
-        "court": court_match.group(1) if court_match else None,
-        "decision_number": decision_match.group(1) if decision_match else None,
-        "decision_date": date_match.group(1) if date_match else None,
-        "legal_branch": classify_legal_branch(title, text, court=court_match.group(1) if court_match else None),
+        "law_number": law_number,
+        "law_year": law_year,
+        "article_number": article_number,
+        "court": court_name,
+        "decision_number": decision_number,
+        "decision_date": decision_date,
+        "legal_branch": classify_legal_branch(title, text, court=court_name),
         "source_kind": "upload",
     }
     return metadata
@@ -301,6 +511,7 @@ def ingest_uploads(
     db: Session,
     uploads: list[UploadFile],
     provider_manager: ProviderManager,
+    legal_branch_override: str | None = None,
     app_settings: Settings | None = None,
 ) -> DocumentUploadResponse:
     """Ingest uploaded files into the document and chunk tables.
@@ -309,6 +520,8 @@ def ingest_uploads(
         db: Request-scoped database session.
         uploads: Uploaded files received from FastAPI.
         provider_manager: Provider resolver used for embeddings and vision.
+        legal_branch_override: Optional branch override applied to all files in
+            the upload request.
         app_settings: Optional settings override used mainly in tests.
 
     Returns:
@@ -321,6 +534,8 @@ def ingest_uploads(
     total_chunks = 0
     extraction_mode = "native"
     upload_dir = _ensure_upload_dir()
+    normalized_override = normalize_branch_filter(legal_branch_override)
+    applied_override = normalized_override if normalized_override != "all" else None
 
     for upload in uploads:
         payload = upload.file.read()
@@ -339,7 +554,18 @@ def ingest_uploads(
         extraction_mode = "vision" if extracted.extraction_mode == "vision" else extraction_mode
         safe_name = f"{hashlib.sha1(payload).hexdigest()[:12]}_{_safe_filename(upload.filename)}"
         (upload_dir / safe_name).write_bytes(payload)
-        document_branch = classify_legal_branch(Path(upload.filename).stem, extracted.text)
+        chunk_payloads = build_chunks(
+            text=extracted.text,
+            title=Path(upload.filename).stem,
+            page_texts=extracted.page_texts,
+            app_settings=config,
+        )
+        document_branch, auto_detected_branch = _resolve_document_branch(
+            title=Path(upload.filename).stem,
+            full_text=extracted.text,
+            chunk_payloads=chunk_payloads,
+            legal_branch_override=applied_override,
+        )
 
         document = Document(
             filename=safe_name,
@@ -353,26 +579,30 @@ def ingest_uploads(
             metadata_json={
                 "original_filename": upload.filename,
                 "legal_branch": document_branch,
+                "auto_detected_legal_branch": auto_detected_branch,
+                "manual_legal_branch_override": applied_override,
             },
         )
         db.add(document)
         db.flush()
 
-        chunk_payloads = build_chunks(
-            text=extracted.text,
-            title=document.title,
-            page_texts=extracted.page_texts,
-            app_settings=config,
-        )
         embeddings = embedding_provider.embed([item["text"] for item in chunk_payloads], model_key=None)
         for index, (chunk_payload, embedding) in enumerate(zip(chunk_payloads, embeddings, strict=False)):
             metadata = chunk_payload["metadata"]
-            chunk_branch = document_branch if document_branch != "general" else (metadata.get("legal_branch") or "general")
-            if metadata.get("legal_branch") != chunk_branch:
+            detected_chunk_branch = metadata.get("legal_branch") or "general"
+            chunk_branch = applied_override or (
+                document_branch if document_branch != "general" else detected_chunk_branch
+            )
+            if detected_chunk_branch != chunk_branch:
                 metadata = {
                     **metadata,
-                    "chunk_legal_branch": metadata.get("legal_branch"),
+                    "detected_legal_branch": detected_chunk_branch,
                     "legal_branch": chunk_branch,
+                }
+            if applied_override:
+                metadata = {
+                    **metadata,
+                    "manual_legal_branch_override": applied_override,
                 }
             chunk = Chunk(
                 document_id=document.id,
@@ -400,4 +630,5 @@ def ingest_uploads(
         page_count=total_pages,
         chunk_count=total_chunks,
         extraction_mode=extraction_mode,
+        applied_legal_branch=applied_override,
     )

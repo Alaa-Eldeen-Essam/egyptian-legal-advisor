@@ -119,6 +119,15 @@ class SearchManager:
             "sccourt.gov.eg",
             "emj-eg.com",
             "presidency.eg",
+            "cabinet.gov.eg",
+            "moj.gov.eg",
+            "aljaridaofficial.gov.eg",
+            "fra.gov.eg",
+            "cbe.org.eg",
+            "eta.gov.eg",
+            "gafi.gov.eg",
+            "ntra.gov.eg",
+            "edaegypt.gov.eg",
         ]
         self.backend_order = _parse_backend_order(getattr(settings, "search_backends", None))
         self.search_timeout_seconds = float(getattr(settings, "search_timeout_seconds", 20.0))

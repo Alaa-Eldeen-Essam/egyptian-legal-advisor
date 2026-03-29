@@ -43,6 +43,15 @@ def _canonical_url_for(domain: str) -> str:
         "sccourt.gov.eg": "https://www.sccourt.gov.eg/",
         "emj-eg.com": "https://emj-eg.com/",
         "presidency.eg": "https://www.presidency.eg/",
+        "cabinet.gov.eg": "https://www.cabinet.gov.eg/",
+        "moj.gov.eg": "https://moj.gov.eg/",
+        "aljaridaofficial.gov.eg": "https://aljaridaofficial.gov.eg/",
+        "fra.gov.eg": "https://www.fra.gov.eg/",
+        "cbe.org.eg": "https://www.cbe.org.eg/",
+        "eta.gov.eg": "https://eta.gov.eg/",
+        "gafi.gov.eg": "https://www.gafi.gov.eg/",
+        "ntra.gov.eg": "https://www.ntra.gov.eg/",
+        "edaegypt.gov.eg": "https://edaegypt.gov.eg/",
     }
     return mapping.get(domain, f"https://{domain}/")
 
@@ -55,6 +64,28 @@ def _extract_text_and_title(html: str) -> tuple[str, str | None]:
         tag.decompose()
     text = soup.get_text("\n", strip=True)
     return text, title
+
+
+def _looks_like_block_page(title: str | None, text: str) -> bool:
+    """Detect common anti-bot or gateway rejection pages.
+
+    Args:
+        title: Extracted page title.
+        text: Visible extracted page text.
+
+    Returns:
+        bool: ``True`` when the response looks like a block or error page.
+    """
+    haystack = f"{title or ''}\n{text}".lower()
+    block_markers = (
+        "request rejected",
+        "access denied",
+        "forbidden",
+        "error 403",
+        "captcha",
+        "security incident",
+    )
+    return any(marker in haystack for marker in block_markers)
 
 
 def main() -> None:
@@ -72,20 +103,23 @@ def main() -> None:
             content_type = response.headers.get("content-type", "")
             title = None
             extracted_text_chars = 0
+            error = None
             if "html" in content_type:
                 text, title = _extract_text_and_title(response.text)
                 extracted_text_chars = len(text)
+                if _looks_like_block_page(title, text):
+                    error = "blocked_or_gateway_page"
             result = AllowlistSmokeResult(
                 domain=domain,
                 url=url,
                 status_code=response.status_code,
-                ok=response.status_code < 400 and extracted_text_chars >= 50,
+                ok=response.status_code < 400 and extracted_text_chars >= 50 and error is None,
                 content_type=content_type,
                 final_url=str(response.url),
                 title=title,
                 extracted_text_chars=extracted_text_chars,
                 fetched_at=fetched_at,
-                error=None,
+                error=error,
             )
         except Exception as exc:
             result = AllowlistSmokeResult(

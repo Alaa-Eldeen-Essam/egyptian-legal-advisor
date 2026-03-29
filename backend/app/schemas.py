@@ -66,6 +66,8 @@ class SourceItem(BaseModel):
         law_number: Referenced law number when detected.
         law_year: Referenced law year when detected.
         court: Court name when the source is case law.
+        decision_number: Decision or appeal number when detected.
+        decision_date: Decision date when detected.
         url: Canonical URL for web citations.
         document_id: Internal uploaded-document identifier when relevant.
         legal_branch: Classified legal branch for the cited source.
@@ -80,6 +82,8 @@ class SourceItem(BaseModel):
     law_number: str | None = None
     law_year: str | None = None
     court: str | None = None
+    decision_number: str | None = None
+    decision_date: str | None = None
     url: str | None = None
     document_id: int | None = None
     legal_branch: str | None = None
@@ -185,9 +189,12 @@ class DocumentUploadResponse(BaseModel):
         page_count: Total number of processed pages across all uploads.
         chunk_count: Total number of stored chunks across all uploads.
         extraction_mode: Highest extraction mode used in the ingest request.
+        applied_legal_branch: Manual branch override applied at upload time, if
+            one was supplied for the request.
     """
 
     document_ids: list[int]
     page_count: int
     chunk_count: int
     extraction_mode: str
+    applied_legal_branch: str | None = None

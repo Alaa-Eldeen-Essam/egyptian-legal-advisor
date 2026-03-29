@@ -43,6 +43,8 @@ class SourceEvidence:
         law_number: Detected law number when available.
         law_year: Detected law year when available.
         court: Court name when the source is case law.
+        decision_number: Decision or appeal number when available.
+        decision_date: Decision date when available.
         url: Canonical web URL for web sources.
         document_id: Uploaded-document id for local sources.
         score: Retrieval or lexical score when available.
@@ -58,6 +60,8 @@ class SourceEvidence:
     law_number: str | None = None
     law_year: str | None = None
     court: str | None = None
+    decision_number: str | None = None
+    decision_date: str | None = None
     url: str | None = None
     document_id: int | None = None
     score: float | None = None
@@ -80,6 +84,8 @@ class SourceEvidence:
             "law_number": self.law_number,
             "law_year": self.law_year,
             "court": self.court,
+            "decision_number": self.decision_number,
+            "decision_date": self.decision_date,
             "url": self.url,
             "source_url": self.url,
             "file_name": self.title if self.kind == "document" else None,
@@ -207,6 +213,8 @@ def retrieve_local_sources(
             law_number=chunk.law_number,
             law_year=chunk.law_year,
             court=chunk.court,
+            decision_number=metadata.get("decision_number"),
+            decision_date=metadata.get("decision_date"),
             document_id=document.id,
             score=float(score) if score is not None else None,
             legal_branch=chunk.legal_branch or document.legal_branch,

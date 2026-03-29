@@ -59,7 +59,11 @@ class Settings(BaseSettings):
     local_top_k: int = 6
     web_top_k: int = 3
     legal_web_allowed_domains: str = Field(
-        default="register.cc.gov.eg,cc.gov.eg,sccourt.gov.eg,emj-eg.com,presidency.eg"
+        default=(
+            "register.cc.gov.eg,cc.gov.eg,sccourt.gov.eg,emj-eg.com,presidency.eg,"
+            "cabinet.gov.eg,moj.gov.eg,aljaridaofficial.gov.eg,fra.gov.eg,"
+            "cbe.org.eg,eta.gov.eg,gafi.gov.eg,ntra.gov.eg,edaegypt.gov.eg"
+        )
     )
     vision_native_text_threshold: int = 120
     vision_max_pages: int = 20

@@ -1,4 +1,9 @@
-import { ConversationSummary, DocumentSummary } from '../types';
+import {
+  ConversationSummary,
+  DocumentSummary,
+  DocumentUploadResult,
+  LegalBranchChoice
+} from '../types';
 
 export interface ApiError extends Error {
   status?: number;
@@ -201,9 +206,10 @@ export const api = {
     const documents = Array.isArray(payload) ? payload : payload.documents ?? payload.items ?? [];
     return { documents: documents.map(normalizeDocument) as DocumentSummary[] };
   },
-  uploadDocuments: async (files: File[]) => {
+  uploadDocuments: async (files: File[], legalBranch: LegalBranchChoice = 'all') => {
     const formData = new FormData();
     files.forEach(file => formData.append('files', file));
+    formData.append('legal_branch', legalBranch);
     const url = buildUrl('/api/documents/upload');
     const res = await fetch(url, { method: 'POST', body: formData });
     const payload = await res.json().catch(() => undefined);
@@ -214,12 +220,7 @@ export const api = {
       err.payload = payload;
       throw err;
     }
-    return payload as {
-      document_ids: number[];
-      page_count?: number;
-      chunk_count?: number;
-      extraction_mode?: string;
-    };
+    return payload as DocumentUploadResult;
   },
   deleteDocument: (documentId: number) =>
     readJson(`/api/documents/${documentId}`, { method: 'DELETE' }),

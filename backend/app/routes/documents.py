@@ -1,9 +1,9 @@
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, Form, UploadFile
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.database import get_db
-from app.schemas import DocumentUploadResponse
+from app.schemas import DocumentUploadResponse, LegalBranchLiteral
 from app.services.document_service import delete_document, ingest_uploads, list_documents
 from app.services.provider_client import ProviderManager
 
@@ -27,19 +27,27 @@ def get_documents(db: Session = Depends(get_db)) -> dict:
 @router.post("/upload", response_model=DocumentUploadResponse)
 def upload_documents(
     files: list[UploadFile] = File(...),
+    legal_branch: LegalBranchLiteral = Form("all"),
     db: Session = Depends(get_db),
 ) -> DocumentUploadResponse:
     """Upload files and push them through extraction, chunking, and indexing.
 
     Args:
         files: Uploaded legal files supplied as multipart form data.
+        legal_branch: Optional manual branch override applied to all uploaded
+            files in the request. Use ``all`` to keep automatic classification.
         db: Request-scoped database session.
 
     Returns:
         DocumentUploadResponse: Aggregate ingest summary for the uploaded files.
     """
     provider_manager = ProviderManager(get_settings())
-    return ingest_uploads(db=db, uploads=files, provider_manager=provider_manager)
+    return ingest_uploads(
+        db=db,
+        uploads=files,
+        provider_manager=provider_manager,
+        legal_branch_override=legal_branch,
+    )
 
 
 @router.delete("/{document_id}")

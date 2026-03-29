@@ -25,6 +25,11 @@ const LEGAL_BRANCH_OPTIONS: Array<{ value: LegalBranchChoice; label: string }> =
   { value: 'constitutional', label: 'دستوري' }
 ];
 
+const UPLOAD_BRANCH_OPTIONS: Array<{ value: LegalBranchChoice; label: string }> = [
+  { value: 'all', label: 'تصنيف تلقائي' },
+  ...LEGAL_BRANCH_OPTIONS.filter(option => option.value !== 'all')
+];
+
 const formatDate = (value?: string) => {
   if (!value) return '';
   const date = new Date(value);
@@ -61,6 +66,8 @@ const SourceCard = ({ source }: { source: SourceItem }) => {
           {source.law_number ? `قانون ${source.law_number}` : ''}
           {source.article_number ? ` • مادة ${source.article_number}` : ''}
           {source.court ? ` • ${source.court}` : ''}
+          {source.decision_number ? ` • رقم ${source.decision_number}` : ''}
+          {source.decision_date ? ` • ${source.decision_date}` : ''}
           {source.page ? ` • صفحة ${source.page}` : ''}
         </span>
         {source.source_url ? (
@@ -89,6 +96,7 @@ export default function App() {
   const [showSources, setShowSources] = useState(false);
   const [selectedSources, setSelectedSources] = useState<SourceItem[]>([]);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [uploadLegalBranch, setUploadLegalBranch] = useState<LegalBranchChoice>('all');
   const [uploadBusy, setUploadBusy] = useState(false);
   const [uploadMessage, setUploadMessage] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<ConversationSummary | null>(null);
@@ -241,11 +249,13 @@ export default function App() {
     setUploadBusy(true);
     setUploadMessage(null);
     try {
-      const result = await api.uploadDocuments(selectedFiles);
+      const result = await api.uploadDocuments(selectedFiles, uploadLegalBranch);
+      const appliedBranch = result.applied_legal_branch ?? (uploadLegalBranch !== 'all' ? uploadLegalBranch : undefined);
       setUploadMessage(
-        `تم رفع ${result.document_ids.length} ملف/ملفات${result.extraction_mode ? ` باستخدام ${result.extraction_mode}` : ''}.`
+        `تم رفع ${result.document_ids.length} ملف/ملفات${result.extraction_mode ? ` باستخدام ${result.extraction_mode}` : ''}${appliedBranch ? ` تحت فرع ${legalBranchLabel(appliedBranch)}` : ''}.`
       );
       setSelectedFiles([]);
+      setUploadLegalBranch('all');
       setShowUpload(false);
       void refreshDocuments();
     } catch (err) {
@@ -477,6 +487,23 @@ export default function App() {
                 accept=".pdf,.docx,.txt,.png,.jpg,.jpeg"
                 onChange={e => setSelectedFiles(Array.from(e.target.files ?? []))}
               />
+              <div className="stack" style={{ marginTop: 12, gap: 8 }}>
+                <label className="muted" htmlFor="upload-legal-branch">
+                  الفرع القانوني عند الرفع
+                </label>
+                <select
+                  id="upload-legal-branch"
+                  className="control"
+                  value={uploadLegalBranch}
+                  onChange={e => setUploadLegalBranch(e.target.value as LegalBranchChoice)}
+                >
+                  {UPLOAD_BRANCH_OPTIONS.map(option => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div className="stack" style={{ marginTop: 12 }}>
                 {selectedFiles.map(file => (
                   <div key={`${file.name}-${file.size}`} className="document-item">
@@ -490,7 +517,11 @@ export default function App() {
               </div>
             </div>
             <div className="composer-actions">
-              <span className="muted">سيتم تصنيف الفرع القانوني وفهرسة المستند تلقائياً بعد الرفع.</span>
+              <span className="muted">
+                {uploadLegalBranch === 'all'
+                  ? 'سيتم تصنيف الفرع القانوني وفهرسة المستند تلقائياً بعد الرفع.'
+                  : `سيتم اعتماد فرع ${legalBranchLabel(uploadLegalBranch)} لكل الملفات المرفوعة في هذه الدفعة.`}
+              </span>
               <button className="send-button" type="button" disabled={!selectedFiles.length || uploadBusy} onClick={() => void uploadSelectedFiles()}>
                 {uploadBusy ? 'جارٍ الرفع...' : 'رفع'}
               </button>

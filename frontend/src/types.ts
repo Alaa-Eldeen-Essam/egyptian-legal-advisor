@@ -38,6 +38,7 @@ export interface SourceItem {
   law_number?: string;
   law_year?: string;
   court?: string;
+  decision_number?: string;
   decision_date?: string;
   excerpt?: string;
   score?: number;
@@ -53,4 +54,12 @@ export interface DocumentSummary {
   extraction_mode?: string;
   created_at?: string;
   legal_branch?: LegalBranchChoice;
+}
+
+export interface DocumentUploadResult {
+  document_ids: number[];
+  page_count?: number;
+  chunk_count?: number;
+  extraction_mode?: string;
+  applied_legal_branch?: LegalBranchChoice;
 }
