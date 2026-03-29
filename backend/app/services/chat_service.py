@@ -21,6 +21,7 @@ settings = get_settings()
 LEGAL_RESPONSE_SECTIONS = ("الخلاصة", "الأساس القانوني", "المصادر", "تنبيه")
 CITATION_MARKER_RE = re.compile(r"\[(\d+)\]")
 DISCLAIMER_TEXT = "هذا الرد لأغراض معلوماتية عامة ولا يغني عن استشارة محام مرخص."
+DISCLAIMER_RE = re.compile(r"لا\s+يغني\s+عن\s+استشارة\s+محام")
 
 
 def _conversation_title_from_message(message: str) -> str:
@@ -162,6 +163,24 @@ def _build_insufficient_evidence_answer(legal_branch: str) -> str:
     )
 
 
+def _normalize_heading_variants(answer: str) -> str:
+    """Normalize markdown-styled section headings into the canonical format.
+
+    Args:
+        answer: Raw or partially structured assistant answer.
+
+    Returns:
+        str: Answer text with plain heading lines for required sections.
+    """
+    normalized = answer.strip()
+    for section in LEGAL_RESPONSE_SECTIONS:
+        pattern = re.compile(
+            rf"(?im)^\s*(?:\*+\s*)?{re.escape(section)}(?:\s*\*+)?\s*(?:[:：\-]+\s*)?"
+        )
+        normalized = pattern.sub(f"{section}\n", normalized)
+    return normalized.strip()
+
+
 def _ensure_legal_sections(answer: str) -> str:
     """Force responses to follow the chat contract's required sections.
 
@@ -171,9 +190,9 @@ def _ensure_legal_sections(answer: str) -> str:
     Returns:
         str: Normalized answer containing the required legal sections.
     """
-    normalized = answer.strip()
+    normalized = _normalize_heading_variants(answer)
     if all(section in normalized for section in LEGAL_RESPONSE_SECTIONS):
-        if DISCLAIMER_TEXT not in normalized:
+        if not DISCLAIMER_RE.search(normalized):
             normalized += f"\n\nتنبيه\n{DISCLAIMER_TEXT}"
         return normalized
 

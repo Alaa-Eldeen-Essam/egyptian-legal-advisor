@@ -1,6 +1,7 @@
 from app.services.chat_service import (
     _build_grounded_fallback_response,
     _build_insufficient_evidence_answer,
+    _ensure_legal_sections,
     _validate_grounded_answer,
 )
 
@@ -96,3 +97,18 @@ def test_build_insufficient_evidence_answer_mentions_selected_branch() -> None:
     """Mention the requested branch in the insufficient-evidence refusal."""
     response = _build_insufficient_evidence_answer("constitutional")
     assert "دستوري" in response
+
+
+def test_ensure_legal_sections_normalizes_markdown_headings() -> None:
+    """Normalize markdown-styled headings without duplicating the disclaimer."""
+    answer = (
+        "**الخلاصة:** المحكمة المختصة هي محكمة الأسرة [1].\n\n"
+        "**الأساس القانوني:** النص يقرر اختصاص محكمة الأسرة [1].\n\n"
+        "**المصادر:** [1] مستند الأسرة\n\n"
+        "**تنبيه:** هذا الرد معلوماتي ولا يغني عن استشارة محام مرخص."
+    )
+
+    normalized = _ensure_legal_sections(answer)
+    assert "الخلاصة\n" in normalized
+    assert "الأساس القانوني\n" in normalized
+    assert normalized.count("تنبيه\n") == 1
