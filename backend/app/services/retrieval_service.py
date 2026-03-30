@@ -178,18 +178,26 @@ def retrieve_local_sources(
     query_terms = _query_terms(query)
     _, embedding_provider = provider_manager.get_embedding_provider()
     query_embedding = embedding_provider.embed([query], model_key=None)[0]
-    distance = Chunk.embedding.cosine_distance(query_embedding)
-    stmt = (
-        _build_document_query(filters, legal_branch)
-        .add_columns(distance.label("distance"))
-        .order_by(distance)
-        .limit(config.local_top_k)
-    )
-    rows = db.execute(stmt).all()
+    rows = []
+    try:
+        distance = Chunk.embedding.cosine_distance(query_embedding)
+        stmt = (
+            _build_document_query(filters, legal_branch)
+            .add_columns(distance.label("distance"))
+            .order_by(distance)
+            .limit(config.local_top_k)
+        )
+        rows = db.execute(stmt).all()
+    except Exception:
+        rows = []
     if not rows:
+        lexical_terms = query_terms[:4]
+        fallback_conditions = [Chunk.text.ilike(f"%{term}%") for term in lexical_terms]
+        if not fallback_conditions and query.strip():
+            fallback_conditions = [Chunk.text.ilike(f"%{query[:80]}%")]
         fallback_stmt = (
             _build_document_query(filters, legal_branch)
-            .where(Chunk.text.ilike(f"%{query[:80]}%"))
+            .where(or_(*fallback_conditions))
             .order_by(desc(Chunk.id))
             .limit(config.local_top_k)
         )

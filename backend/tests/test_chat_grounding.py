@@ -1,9 +1,16 @@
 from app.services.chat_service import (
+    _attempt_structured_generation,
+    _build_conflict_response,
     _build_grounded_fallback_response,
     _build_insufficient_evidence_answer,
     _build_repair_user_prompt,
+    _build_signal_conflict_response,
     _coerce_answer_to_citation_contract,
+    _detect_authority_conflicts,
+    _detect_source_conflicts,
     _ensure_legal_sections,
+    _extract_json_payload,
+    _salvage_unsectioned_answer,
     _validate_grounded_answer,
 )
 
@@ -228,3 +235,190 @@ def test_coerce_answer_to_citation_contract_repairs_uncited_summary_and_sources(
     assert "- يجوز للزوجة المطالبة بالنفقة عند الامتناع عن الإنفاق. [2]" in repaired
     assert "- [1] family_branch_test - مادة 1" in repaired
     assert "- [2] family_branch_test - مادة 2" in repaired
+
+
+def test_detect_authority_conflicts_flags_opposite_excerpts_for_same_article() -> None:
+    """Detect direct conflicts when the same article carries opposite directives."""
+    citations = [
+        {
+            "index": 1,
+            "citation_marker": "[1]",
+            "citation_label": "القانون رقم 1 لسنة 2000 - مادة 6",
+            "law_number": "1",
+            "law_year": "2000",
+            "article_number": "6",
+            "excerpt": "يجوز للزوجة رفع الدعوى أمام محكمة الأسرة.",
+        },
+        {
+            "index": 2,
+            "citation_marker": "[2]",
+            "citation_label": "القانون رقم 1 لسنة 2000 - مادة 6",
+            "law_number": "1",
+            "law_year": "2000",
+            "article_number": "6",
+            "excerpt": "لا يجوز رفع الدعوى أمام محكمة الأسرة في هذه الحالة.",
+        },
+    ]
+
+    conflicts = _detect_authority_conflicts(citations)
+
+    assert len(conflicts) == 1
+    assert conflicts[0]["markers"] == ["[1]", "[2]"]
+    assert "excerpt_polarity_conflict" in conflicts[0]["reasons"]
+
+
+def test_build_conflict_response_surfaces_conflict_in_required_sections() -> None:
+    """Build a deterministic conflict answer instead of a definitive synthesis."""
+    citations = [
+        {
+            "index": 1,
+            "citation_marker": "[1]",
+            "citation_label": "القانون رقم 10 لسنة 2004 - مادة 1",
+            "law_number": "10",
+            "law_year": "2004",
+            "article_number": "1",
+            "excerpt": "يجوز رفع الدعوى أمام محكمة الأسرة.",
+        },
+        {
+            "index": 2,
+            "citation_marker": "[2]",
+            "citation_label": "القانون رقم 10 لسنة 2006 - مادة 1",
+            "law_number": "10",
+            "law_year": "2006",
+            "article_number": "1",
+            "excerpt": "لا يجوز رفع الدعوى أمام محكمة الأسرة.",
+        },
+    ]
+    conflicts = _detect_authority_conflicts(citations)
+
+    response = _build_conflict_response(
+        query="ما المحكمة المختصة؟",
+        legal_branch="family",
+        conflicts=conflicts,
+        citations=citations,
+    )
+
+    assert "الخلاصة" in response
+    assert "الأساس القانوني" in response
+    assert "المصادر" in response
+    assert "تنبيه" in response
+    assert "[1]" in response and "[2]" in response
+    assert "تعارض" in response
+
+
+def test_detect_source_conflicts_flags_opposite_positions_without_metadata_anchor() -> None:
+    """Detect lexical conflicts even when citations lack formal law metadata."""
+    citations = [
+        {
+            "index": 1,
+            "citation_marker": "[1]",
+            "kind": "document",
+            "title": "اختصاص محكمة الأسرة",
+            "citation_label": "اختصاص محكمة الأسرة - مؤيد",
+            "excerpt": "يجوز رفع الدعوى أمام محكمة الأسرة في هذه الحالة.",
+        },
+        {
+            "index": 2,
+            "citation_marker": "[2]",
+            "kind": "document",
+            "title": "اختصاص محكمة الأسرة",
+            "citation_label": "اختصاص محكمة الأسرة - معارض",
+            "excerpt": "لا يجوز رفع الدعوى أمام محكمة الأسرة في هذه الحالة.",
+        },
+    ]
+
+    conflicts = _detect_source_conflicts(citations)
+    response = _build_signal_conflict_response(
+        query="هل يجوز رفع الدعوى أمام محكمة الأسرة؟",
+        legal_branch="family",
+        conflicts=conflicts,
+        citations=citations,
+    )
+
+    assert len(conflicts) == 1
+    assert conflicts[0].marker_a == "[1]"
+    assert conflicts[0].marker_b == "[2]"
+    assert conflicts[0].reason == "allow_vs_disallow"
+    assert "تعارض" in response
+    assert "[1]" in response and "[2]" in response
+
+
+def test_salvage_unsectioned_answer_builds_required_sections_from_cited_lines() -> None:
+    """Promote cited free-form lines into the final four-section contract."""
+    citations = [
+        {
+            "index": 1,
+            "citation_marker": "[1]",
+            "citation_label": "قانون الأحوال الشخصية",
+            "title": "قانون الأحوال الشخصية",
+            "excerpt": "تختص محكمة الأسرة بنظر دعاوى النفقة.",
+            "legal_branch": "family",
+            "kind": "document",
+        }
+    ]
+    answer = (
+        "تختص محكمة الأسرة بنظر دعوى النفقة [1].\n"
+        "ينص المرجع المرفوع على اختصاص محكمة الأسرة بهذه المنازعات [1]."
+    )
+
+    salvaged = _salvage_unsectioned_answer(answer, citations)
+    assert salvaged.startswith("الخلاصة\n")
+    assert "\n\nالأساس القانوني\n" in salvaged
+    assert "\n\nالمصادر\n" in salvaged
+    assert "[1]" in salvaged
+
+
+def test_extract_json_payload_accepts_wrapped_json_output() -> None:
+    """Parse structured JSON even when the provider wraps it in fences."""
+    payload = _extract_json_payload(
+        "```json\n"
+        '{"summary":["تختص محكمة الأسرة [1]."],'
+        '"legal_basis":["ينص المصدر على الاختصاص [1]."],'
+        '"source_indexes":[1],'
+        '"notice":"هذا الرد لأغراض معلوماتية عامة ولا يغني عن استشارة محام مرخص."}\n'
+        "```"
+    )
+
+    assert payload is not None
+    assert payload["source_indexes"] == [1]
+
+
+def test_attempt_structured_generation_renders_final_sections_from_json() -> None:
+    """Render a JSON-first provider answer into the final legal contract."""
+    citations = [
+        {
+            "index": 1,
+            "citation_marker": "[1]",
+            "citation_label": "قانون الأحوال الشخصية",
+            "title": "قانون الأحوال الشخصية",
+            "excerpt": "تختص محكمة الأسرة بنظر دعاوى النفقة.",
+            "legal_branch": "family",
+            "kind": "document",
+        }
+    ]
+
+    class FakeProvider:
+        def generate(self, messages, model_key=None, temperature=0.0):  # noqa: ANN001, ANN201
+            return (
+                '{"summary":["تختص محكمة الأسرة بنظر دعوى النفقة [1]."],'
+                '"legal_basis":["يفيد النص المعروض باختصاص محكمة الأسرة بدعاوى النفقة [1]."],'
+                '"source_indexes":[1],'
+                '"notice":"هذا الرد لأغراض معلوماتية عامة ولا يغني عن استشارة محام مرخص."}'
+            )
+
+    answer, raw_output = _attempt_structured_generation(
+        query="ما المحكمة المختصة بدعوى نفقة؟",
+        legal_branch="family",
+        citations=citations,
+        conflicts=[],
+        provider=FakeProvider(),
+        model_key=None,
+    )
+
+    assert raw_output
+    assert answer is not None
+    assert "الخلاصة" in answer
+    assert "الأساس القانوني" in answer
+    assert "المصادر" in answer
+    assert "تنبيه" in answer
+    assert "[1]" in answer

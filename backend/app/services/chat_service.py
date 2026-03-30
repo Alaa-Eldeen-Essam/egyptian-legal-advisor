@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
+from itertools import combinations
 import re
-from typing import Iterable
+from typing import Any, Iterable
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -14,7 +16,7 @@ from app.prompts import render_chat_system_prompt
 from app.schemas import ChatStreamRequest
 from app.services.provider_client import ProviderManager
 from app.services.retrieval_service import SourceEvidence, retrieve_local_sources, retrieve_web_sources
-from app.utils.legal_branches import legal_branch_label, normalize_branch_filter
+from app.utils.legal_branches import legal_branch_label, normalize_branch_filter, normalize_legal_text
 
 
 settings = get_settings()
@@ -23,6 +25,79 @@ CITATION_MARKER_RE = re.compile(r"\[(\d+)\]")
 DISCLAIMER_TEXT = "هذا الرد لأغراض معلوماتية عامة ولا يغني عن استشارة محام مرخص."
 DISCLAIMER_RE = re.compile(r"لا\s+يغني\s+عن\s+استشارة\s+محام")
 PRESENTATION_NOISE_RE = re.compile(r"^(?:[-*_]{3,}|[`~]{3,})$")
+JSON_OBJECT_RE = re.compile(r"\{.*\}", flags=re.DOTALL)
+CONFLICT_NOTICE_RE = re.compile(r"(?:تعارض|تباين|تختلف|يتعارض|خلاف)")
+CONFLICT_POLARITY_GROUPS = (
+    (
+        "allow_vs_disallow",
+        ("يجوز", "يحق", "مسموح", "مباح", "يلتزم", "يستحق"),
+        ("لا يجوز", "لا يحق", "يحظر", "يمتنع", "محظور", "غير جائز"),
+    ),
+    (
+        "competence_vs_incompetence",
+        ("يختص", "مختص", "الاختصاص", "تختص"),
+        ("عدم الاختصاص", "لا يختص", "غير مختص", "لا تختص"),
+    ),
+    (
+        "validity_vs_invalidity",
+        ("صحيح", "الصحة", "سليم", "نافذ", "مشروعية", "مشروع"),
+        ("باطل", "البطلان", "عدم الصحة", "غير مشروع", "عدم المشروعية"),
+    ),
+    (
+        "accept_vs_reject",
+        ("قبول", "يقبل", "تأييد", "يلزم"),
+        ("رفض", "عدم قبول", "يرفض", "إلغاء", "انتفاء"),
+    ),
+    (
+        "constitutional_vs_unconstitutional",
+        ("دستورية",),
+        ("عدم دستورية",),
+    ),
+)
+
+
+@dataclass(frozen=True)
+class ConflictSignal:
+    """Rule-based signal that two sources conflict on the same legal point.
+
+    Attributes:
+        marker_a: First citation marker participating in the conflict.
+        marker_b: Second citation marker participating in the conflict.
+        reason: Human-readable reason for the detected conflict.
+    """
+
+    marker_a: str
+    marker_b: str
+    reason: str
+POSITIVE_CONFLICT_CUES = tuple(
+    normalize_legal_text(value)
+    for value in (
+        "يجوز",
+        "يختص",
+        "مختص",
+        "تستحق",
+        "يلتزم",
+        "ينعقد الاختصاص",
+        "صحيح",
+        "قبول",
+    )
+)
+NEGATIVE_CONFLICT_CUES = tuple(
+    normalize_legal_text(value)
+    for value in (
+        "لا يجوز",
+        "غير جائز",
+        "عدم اختصاص",
+        "غير مختص",
+        "لا تستحق",
+        "لا يلزم",
+        "بطلان",
+        "رفض",
+        "عدم قبول",
+        "يلغى",
+        "الغاء",
+    )
+)
 
 
 def _conversation_title_from_message(message: str) -> str:
@@ -80,6 +155,285 @@ def _serialize_source(source: SourceEvidence, index: int) -> dict:
     payload["index"] = index
     payload["citation_marker"] = f"[{index}]"
     return payload
+
+
+def _citation_reference_key(citation: dict) -> tuple[str, str] | None:
+    """Build a comparable legal-reference key for conflict detection.
+
+    Args:
+        citation: Serialized citation payload.
+
+    Returns:
+        tuple[str, str] | None: Stable group key and human-readable label when
+        the citation exposes enough metadata to compare authoritative sources.
+    """
+    law_number = str(citation.get("law_number") or "").strip()
+    law_year = str(citation.get("law_year") or "").strip()
+    article_number = str(citation.get("article_number") or "").strip()
+    court = normalize_legal_text(str(citation.get("court") or "").strip())
+    decision_number = str(citation.get("decision_number") or "").strip()
+
+    if court and decision_number:
+        return (
+            f"case:{court}:{decision_number}",
+            f"{citation.get('court')} رقم {decision_number}",
+        )
+    if law_number and article_number:
+        label = f"القانون رقم {law_number}"
+        if law_year:
+            label += f" لسنة {law_year}"
+        label += f" - المادة {article_number}"
+        return (f"law_article:{law_number}:{article_number}", label)
+    if law_number:
+        label = f"القانون رقم {law_number}"
+        if law_year:
+            label += f" لسنة {law_year}"
+        return (f"law:{law_number}", label)
+    return None
+
+
+def _excerpt_polarity(excerpt: str) -> int:
+    """Estimate whether an excerpt is directive-positive, negative, or neutral.
+
+    Args:
+        excerpt: Citation excerpt text.
+
+    Returns:
+        int: ``1`` for positive/directive language, ``-1`` for negative or
+        restrictive language, and ``0`` when no strong cue is detected.
+    """
+    normalized_excerpt = normalize_legal_text(excerpt or "")
+    negative_hits = [cue for cue in NEGATIVE_CONFLICT_CUES if cue and cue in normalized_excerpt]
+    if negative_hits:
+        cleaned_excerpt = normalized_excerpt
+        for cue in negative_hits:
+            cleaned_excerpt = cleaned_excerpt.replace(cue, " ")
+        positive_hits = sum(1 for cue in POSITIVE_CONFLICT_CUES if cue and cue in cleaned_excerpt)
+        if not positive_hits:
+            return -1
+    positive_hits = sum(1 for cue in POSITIVE_CONFLICT_CUES if cue and cue in normalized_excerpt)
+    if positive_hits:
+        return 1
+    if negative_hits:
+        return -1
+    return 0
+
+
+def _detect_authority_conflicts(citations: list[dict]) -> list[dict]:
+    """Detect deterministic source conflicts before answer generation.
+
+    Args:
+        citations: Serialized citations selected for the current answer.
+
+    Returns:
+        list[dict]: Conflict groups with markers, labels, and conflict reasons.
+    """
+    grouped: dict[str, dict] = {}
+    for citation in citations:
+        reference = _citation_reference_key(citation)
+        if reference is None:
+            continue
+        key, label = reference
+        group = grouped.setdefault(key, {"label": label, "citations": []})
+        group["citations"].append(citation)
+
+    conflicts: list[dict] = []
+    for group in grouped.values():
+        group_citations = group["citations"]
+        if len(group_citations) < 2:
+            continue
+
+        years = sorted(
+            {
+                str(citation.get("law_year") or "").strip()
+                for citation in group_citations
+                if str(citation.get("law_year") or "").strip()
+            }
+        )
+        decision_dates = sorted(
+            {
+                str(citation.get("decision_date") or "").strip()
+                for citation in group_citations
+                if str(citation.get("decision_date") or "").strip()
+            }
+        )
+        polarities = {_excerpt_polarity(str(citation.get("excerpt") or "")) for citation in group_citations}
+
+        reasons: list[str] = []
+        if len(years) > 1:
+            reasons.append(f"law_year_mismatch:{','.join(years)}")
+        if len(decision_dates) > 1:
+            reasons.append(f"decision_date_mismatch:{','.join(decision_dates)}")
+        if 1 in polarities and -1 in polarities:
+            reasons.append("excerpt_polarity_conflict")
+
+        if not reasons:
+            continue
+
+        markers = [citation["citation_marker"] for citation in group_citations]
+        conflicts.append(
+            {
+                "label": group["label"],
+                "reasons": reasons,
+                "markers": markers,
+                "citations": group_citations,
+            }
+        )
+
+    return conflicts
+
+
+def _humanize_conflict_reasons(reasons: list[str]) -> str:
+    """Convert internal conflict reason codes into readable Arabic text.
+
+    Args:
+        reasons: Internal conflict reason strings.
+
+    Returns:
+        str: Human-readable Arabic summary of the detected conflict.
+    """
+    rendered: list[str] = []
+    for reason in reasons:
+        if reason.startswith("law_year_mismatch:"):
+            rendered.append(f"اختلاف سنة القانون المشار إليها ({reason.split(':', 1)[1]})")
+        elif reason.startswith("decision_date_mismatch:"):
+            rendered.append(f"اختلاف تاريخ الحكم أو القرار ({reason.split(':', 1)[1]})")
+        elif reason == "excerpt_polarity_conflict":
+            rendered.append("تعارض دلالي بين مضمون الاستشهادات")
+    return "؛ ".join(rendered) if rendered else "وجود تعارض بين المصادر المعروضة"
+
+
+def _build_conflict_response(query: str, legal_branch: str, conflicts: list[dict], citations: list[dict]) -> str:
+    """Build a deterministic answer when authoritative sources conflict.
+
+    Args:
+        query: Raw user question.
+        legal_branch: Normalized legal-branch filter.
+        conflicts: Deterministic conflict groups detected from citations.
+        citations: Serialized citations used to build the response.
+
+    Returns:
+        str: Structured Arabic answer that surfaces the conflict explicitly.
+    """
+    if not conflicts:
+        return _build_insufficient_evidence_answer(legal_branch)
+
+    used_markers: list[str] = []
+    summary_lines: list[str] = []
+    basis_lines: list[str] = []
+    for conflict in conflicts[:3]:
+        markers = " ".join(conflict["markers"])
+        used_markers.extend(conflict["markers"])
+        summary_lines.append(
+            f"- تظهر المصادر المتاحة تعارضًا في المرجع {conflict['label']}، لذلك لا يمكن تقديم إجابة قانونية قاطعة على السؤال '{query}' قبل ترجيح المرجع الأحدث أو الأخص {markers}."
+        )
+        reason_text = _humanize_conflict_reasons(conflict["reasons"])
+        basis_lines.append(
+            f"- تم رصد تعارض مباشر في {conflict['label']} بسبب {reason_text}، وهو ما يستلزم عرض التعارض بدل الجزم بقاعدة واحدة {markers}."
+        )
+        for citation in conflict["citations"]:
+            excerpt = str(citation.get("excerpt") or "").strip().replace("\n", " ")
+            excerpt = excerpt[:260].strip()
+            basis_lines.append(
+                f"- {citation['citation_marker']} {citation.get('citation_label') or citation.get('title') or 'مصدر'}: {excerpt}"
+            )
+
+    unique_markers = []
+    for marker in used_markers:
+        if marker not in unique_markers:
+            unique_markers.append(marker)
+    sources_body = _rebuild_sources_section(citations, unique_markers)
+    return (
+        "الخلاصة\n"
+        + "\n".join(summary_lines)
+        + "\n\nالأساس القانوني\n"
+        + "\n".join(basis_lines)
+        + "\n\nالمصادر\n"
+        + sources_body
+        + "\n\nتنبيه\n"
+        + f"توجد مؤشرات تعارض بين المصادر المعتمدة، لذلك تم عرض التعارض صراحةً بدل تقديم إجابة نهائية واحدة. {DISCLAIMER_TEXT}"
+    ).strip()
+
+
+def _humanize_signal_conflict_reason(reason: str) -> str:
+    """Render a rule-based conflict reason into readable Arabic text.
+
+    Args:
+        reason: Internal lexical conflict reason key.
+
+    Returns:
+        str: Human-readable Arabic reason for the detected conflict.
+    """
+    mapping = {
+        "allow_vs_disallow": "تعارض بين الإباحة والمنع",
+        "competence_vs_incompetence": "تعارض بين تقرير الاختصاص ونفيه",
+        "validity_vs_invalidity": "تعارض بين الصحة والبطلان",
+        "accept_vs_reject": "تعارض بين القبول والرفض",
+        "constitutional_vs_unconstitutional": "تعارض بين الدستورية وعدم الدستورية",
+    }
+    return mapping.get(reason, "تعارض دلالي مباشر بين المصدرين")
+
+
+def _build_signal_conflict_response(
+    query: str,
+    legal_branch: str,
+    conflicts: list[ConflictSignal],
+    citations: list[dict],
+) -> str:
+    """Build a deterministic answer for lexical source conflicts.
+
+    Args:
+        query: Raw user question.
+        legal_branch: Normalized legal-branch filter.
+        conflicts: Rule-based lexical conflicts detected between citations.
+        citations: Serialized citations used to build the response.
+
+    Returns:
+        str: Structured Arabic answer that surfaces the detected conflicts.
+    """
+    if not conflicts:
+        return _build_insufficient_evidence_answer(legal_branch)
+
+    citation_by_marker = {citation["citation_marker"]: citation for citation in citations}
+    summary_lines: list[str] = []
+    basis_lines: list[str] = []
+    used_markers: list[str] = []
+
+    for conflict in conflicts[:3]:
+        markers = [conflict.marker_a, conflict.marker_b]
+        used_markers.extend(markers)
+        reason_text = _humanize_signal_conflict_reason(conflict.reason)
+        summary_lines.append(
+            f"- يظهر تعارض مباشر بين المصدرين {conflict.marker_a} و{conflict.marker_b} حول السؤال '{query}'، لذلك لا يجوز الجزم بإجابة قانونية واحدة قبل ترجيح المرجع الأحدث أو الأخص."
+        )
+        basis_lines.append(
+            f"- تم رصد {reason_text} بين {conflict.marker_a} و{conflict.marker_b} على النقطة القانونية محل السؤال."
+        )
+        for marker in markers:
+            citation = citation_by_marker.get(marker)
+            if citation is None:
+                continue
+            excerpt = str(citation.get("excerpt") or "").strip().replace("\n", " ")
+            excerpt = excerpt[:260].strip()
+            basis_lines.append(
+                f"- {marker} {citation.get('citation_label') or citation.get('title') or 'مصدر'}: {excerpt}"
+            )
+
+    unique_markers: list[str] = []
+    for marker in used_markers:
+        if marker not in unique_markers:
+            unique_markers.append(marker)
+    sources_body = _rebuild_sources_section(citations, unique_markers)
+    return (
+        "الخلاصة\n"
+        + "\n".join(summary_lines)
+        + "\n\nالأساس القانوني\n"
+        + "\n".join(basis_lines)
+        + "\n\nالمصادر\n"
+        + sources_body
+        + "\n\nتنبيه\n"
+        + f"توجد مؤشرات تعارض بين المصادر المعتمدة، لذلك تم عرض التعارض صراحةً بدل تقديم إجابة نهائية واحدة. {DISCLAIMER_TEXT}"
+    ).strip()
 
 
 def _answer_contract(citations: list[dict]) -> str:
@@ -162,6 +516,162 @@ def _build_contract_example_messages() -> list[dict]:
     ]
 
 
+def _build_json_contract_example_messages() -> list[dict]:
+    """Return a compact JSON-only example for provider-guided planning.
+
+    Returns:
+        list[dict]: Example user and assistant messages for structured output.
+    """
+    return [
+        {
+            "role": "user",
+            "content": (
+                "أعد الإجابة في JSON فقط.\n"
+                "السؤال: من المحكمة المختصة بدعوى نفقة؟\n"
+                "الفرع: محكمة الأسرة\n"
+                "الاستشهادات المتاحة: [1]\n"
+                "المصادر:\n"
+                "مصدر [1]\n"
+                "العنوان: مثال لمصدر قانوني\n"
+                "النص الداعم: تختص محكمة الأسرة بنظر دعاوى النفقة."
+            ),
+        },
+        {
+            "role": "assistant",
+            "content": json.dumps(
+                {
+                    "summary": ["تختص محكمة الأسرة بنظر دعوى النفقة [1]."],
+                    "legal_basis": ["يفيد النص المعروض باختصاص محكمة الأسرة بدعاوى النفقة [1]."],
+                    "source_indexes": [1],
+                    "notice": DISCLAIMER_TEXT,
+                },
+                ensure_ascii=False,
+            ),
+        },
+    ]
+
+
+def _citation_anchor_key(citation: dict) -> tuple[str, ...]:
+    """Build a comparison key that groups sources about the same legal anchor.
+
+    Args:
+        citation: Serialized citation payload.
+
+    Returns:
+        tuple[str, ...]: Normalized anchor tokens used for conflict matching.
+    """
+    parts = [
+        str(citation.get("law_number") or "").strip(),
+        str(citation.get("law_year") or "").strip(),
+        str(citation.get("article_number") or "").strip(),
+        normalize_legal_text(str(citation.get("court") or "")),
+        normalize_legal_text(str(citation.get("title") or citation.get("citation_label") or "")),
+    ]
+    return tuple(part for part in parts if part)
+
+
+def _citations_share_anchor(citation_a: dict, citation_b: dict) -> bool:
+    """Return whether two citations likely discuss the same legal point.
+
+    Args:
+        citation_a: First serialized citation.
+        citation_b: Second serialized citation.
+
+    Returns:
+        bool: ``True`` when the citations share a useful anchor.
+    """
+    if citation_a.get("kind") != citation_b.get("kind"):
+        return False
+    anchor_a = _citation_anchor_key(citation_a)
+    anchor_b = _citation_anchor_key(citation_b)
+    if not anchor_a or not anchor_b:
+        return False
+    shared = set(anchor_a) & set(anchor_b)
+    return bool(shared)
+
+
+def _normalized_conflict_text(citation: dict) -> str:
+    """Return normalized source text used for rule-based conflict checks.
+
+    Args:
+        citation: Serialized citation payload.
+
+    Returns:
+        str: Combined normalized title and excerpt text.
+    """
+    return normalize_legal_text(
+        "\n".join(
+            [
+                str(citation.get("title") or ""),
+                str(citation.get("citation_label") or ""),
+                str(citation.get("excerpt") or ""),
+            ]
+        )
+    )
+
+
+def _detect_source_conflicts(citations: list[dict]) -> list[ConflictSignal]:
+    """Detect direct source conflicts using deterministic lexical rules.
+
+    Args:
+        citations: Serialized citations selected for the answer.
+
+    Returns:
+        list[ConflictSignal]: Detected conflict signals between sources.
+    """
+    conflicts: list[ConflictSignal] = []
+    seen_pairs: set[tuple[str, str, str]] = set()
+
+    for citation_a, citation_b in combinations(citations, 2):
+        if not _citations_share_anchor(citation_a, citation_b):
+            continue
+        text_a = _normalized_conflict_text(citation_a)
+        text_b = _normalized_conflict_text(citation_b)
+        if not text_a or not text_b:
+            continue
+
+        for conflict_name, positive_terms, negative_terms in CONFLICT_POLARITY_GROUPS:
+            positive_a = any(normalize_legal_text(term) in text_a for term in positive_terms)
+            negative_a = any(normalize_legal_text(term) in text_a for term in negative_terms)
+            positive_b = any(normalize_legal_text(term) in text_b for term in positive_terms)
+            negative_b = any(normalize_legal_text(term) in text_b for term in negative_terms)
+            if not ((positive_a and negative_b) or (negative_a and positive_b)):
+                continue
+
+            marker_a = str(citation_a["citation_marker"])
+            marker_b = str(citation_b["citation_marker"])
+            ordered_pair = tuple(sorted((marker_a, marker_b)))
+            dedupe_key = (ordered_pair[0], ordered_pair[1], conflict_name)
+            if dedupe_key in seen_pairs:
+                continue
+            seen_pairs.add(dedupe_key)
+            conflicts.append(
+                ConflictSignal(
+                    marker_a=ordered_pair[0],
+                    marker_b=ordered_pair[1],
+                    reason=conflict_name,
+                )
+            )
+    return conflicts
+
+
+def _build_conflict_guidance(conflicts: list[ConflictSignal]) -> str:
+    """Format conflict notes for prompts and deterministic overlays.
+
+    Args:
+        conflicts: Detected rule-based conflicts between citations.
+
+    Returns:
+        str: Arabic conflict guidance block, or an empty string.
+    """
+    if not conflicts:
+        return ""
+    lines = ["تم رصد تعارضات بين المصادر التالية ويجب التصريح بها بوضوح:"]
+    for conflict in conflicts:
+        lines.append(f"- يوجد تعارض بين {conflict.marker_a} و{conflict.marker_b} ({conflict.reason}).")
+    return "\n".join(lines)
+
+
 def _build_sources_block(sources: list[dict]) -> str:
     """Format serialized sources into a structured evidence block.
 
@@ -196,23 +706,357 @@ def _build_sources_block(sources: list[dict]) -> str:
     return "\n".join(lines).strip()
 
 
-def _build_system_prompt(sources: list[dict], legal_branch: str) -> str:
+def _build_system_prompt(sources: list[dict], legal_branch: str, conflicts: list[ConflictSignal] | None = None) -> str:
     """Assemble the Arabic legal-answer prompt with branch-aware evidence.
 
     Args:
         sources: Serialized citations available to the assistant.
         legal_branch: Normalized branch filter for the current turn.
+        conflicts: Detected source conflicts for the current turn.
 
     Returns:
         str: System prompt instructing the model to answer with citations.
     """
     allowed_markers = ", ".join(source["citation_marker"] for source in sources)
-    return render_chat_system_prompt(
+    prompt = render_chat_system_prompt(
         sources_block=_build_sources_block(sources),
         legal_branch=legal_branch,
         answer_contract=_answer_contract(sources),
         allowed_markers=allowed_markers,
     )
+    conflict_guidance = _build_conflict_guidance(conflicts or [])
+    if conflict_guidance:
+        prompt = f"{prompt}\n\n{conflict_guidance}\nيجب أن تذكر وجود التعارض صراحة في الخلاصة والأساس القانوني، وألا تقدم نتيجة قاطعة."
+    return prompt
+
+
+def _build_json_generation_system_prompt(
+    citations: list[dict],
+    legal_branch: str,
+    conflicts: list[ConflictSignal],
+) -> str:
+    """Build the system prompt for JSON-first grounded answer planning.
+
+    Args:
+        citations: Serialized citations available for the answer.
+        legal_branch: Normalized branch filter for the current turn.
+        conflicts: Detected source conflicts for the current turn.
+
+    Returns:
+        str: System prompt instructing the provider to output JSON only.
+    """
+    markers = ", ".join(citation["citation_marker"] for citation in citations[:8]) or "[1]"
+    branch_label = legal_branch_label(legal_branch) if legal_branch != "all" else "جميع الفروع القانونية"
+    lines = [
+        "أنت مساعد قانوني مصري متخصص.",
+        "مهمتك إعداد خطة جواب قانوني موجزة في صيغة JSON صالحة فقط، دون أي نص خارج JSON.",
+        f"الفرع القانوني المطلوب: {branch_label}.",
+        f"الاستشهادات المسموح بها فقط: {markers}.",
+        "لا تستخدم أي أرقام استشهاد خارج القائمة المتاحة.",
+        "إذا كانت الأدلة غير كافية أو متعارضة فاذكر ذلك بوضوح داخل summary وlegal_basis.",
+        "البنية المطلوبة حرفيًا:",
+        json.dumps(
+            {
+                "summary": ["سطر موجز ينتهي باستشهاد صحيح مثل [1]."],
+                "legal_basis": ["سطر يوضح الأساس القانوني وينتهي باستشهاد صحيح مثل [1]."],
+                "source_indexes": [1],
+                "notice": DISCLAIMER_TEXT,
+            },
+            ensure_ascii=False,
+        ),
+        "summary وlegal_basis يجب أن يكونا قائمتين من 1 إلى 3 أسطر.",
+        "كل سطر في summary وlegal_basis يجب أن ينتهي باستشهاد صحيح.",
+        "notice يجب أن يكون جملة عربية واحدة قصيرة.",
+    ]
+    conflict_guidance = _build_conflict_guidance(conflicts)
+    if conflict_guidance:
+        lines.append(conflict_guidance)
+        lines.append("يجب أن يتضمن أول سطر في summary وأول سطر في legal_basis إشارة صريحة إلى وجود التعارض.")
+    return "\n".join(lines)
+
+
+def _build_json_generation_user_prompt(query: str, citations: list[dict]) -> str:
+    """Build the user prompt for JSON-first grounded answer planning.
+
+    Args:
+        query: Raw user question.
+        citations: Serialized citations available for the answer.
+
+    Returns:
+        str: JSON-planning user prompt.
+    """
+    return (
+        f"السؤال القانوني: {query}\n"
+        "المصادر المتاحة فقط:\n"
+        f"{_build_sources_block(citations)}\n\n"
+        "أعد النتيجة في JSON فقط."
+    )
+
+
+def _extract_json_payload(text: str) -> dict[str, Any] | None:
+    """Extract the first decodable JSON object from provider output.
+
+    Args:
+        text: Raw provider output.
+
+    Returns:
+        dict[str, Any] | None: Parsed JSON object when found.
+    """
+    stripped = text.strip()
+    decoder = json.JSONDecoder()
+    for index, char in enumerate(stripped):
+        if char != "{":
+            continue
+        try:
+            payload, _ = decoder.raw_decode(stripped[index:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, dict):
+            return payload
+    match = JSON_OBJECT_RE.search(stripped)
+    if not match:
+        return None
+    try:
+        payload = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _normalize_generated_lines(value: Any) -> list[str]:
+    """Normalize model-generated payload fields into clean text lines.
+
+    Args:
+        value: Parsed JSON value.
+
+    Returns:
+        list[str]: Non-empty normalized lines.
+    """
+    if isinstance(value, str):
+        candidates = value.splitlines()
+    elif isinstance(value, list):
+        candidates = [str(item) for item in value if str(item).strip()]
+    else:
+        return []
+    lines = [re.sub(r"\s+", " ", item).strip() for item in candidates if str(item).strip()]
+    return [line for line in lines if line]
+
+
+def _resolve_source_indexes(payload: dict[str, Any], citations: list[dict]) -> list[str]:
+    """Resolve used citation markers from parsed payload fields.
+
+    Args:
+        payload: Parsed JSON payload returned by the provider.
+        citations: Available citations for the answer.
+
+    Returns:
+        list[str]: Ordered citation markers to use in the final answer.
+    """
+    available_markers = [citation["citation_marker"] for citation in citations]
+    source_indexes = payload.get("source_indexes")
+    markers: list[str] = []
+    if isinstance(source_indexes, list):
+        for item in source_indexes:
+            try:
+                marker = f"[{int(item)}]"
+            except (TypeError, ValueError):
+                continue
+            if marker in available_markers and marker not in markers:
+                markers.append(marker)
+
+    combined_text = "\n".join(
+        _normalize_generated_lines(payload.get("summary"))
+        + _normalize_generated_lines(payload.get("legal_basis"))
+    )
+    for marker in _citation_markers_from_text(combined_text, citations):
+        if marker not in markers:
+            markers.append(marker)
+
+    return markers or available_markers[:1]
+
+
+def _build_conflict_summary_lines(conflicts: list[ConflictSignal]) -> list[str]:
+    """Build deterministic summary lines for detected source conflicts.
+
+    Args:
+        conflicts: Detected source conflicts.
+
+    Returns:
+        list[str]: Summary lines warning about source conflicts.
+    """
+    lines: list[str] = []
+    for conflict in conflicts:
+        lines.append(
+            f"توجد حالة تعارض بين {conflict.marker_a} و{conflict.marker_b}، لذلك لا يجوز تبني نتيجة قانونية قاطعة قبل مراجعة المصدرين معًا."
+        )
+    return lines
+
+
+def _build_conflict_basis_lines(conflicts: list[ConflictSignal]) -> list[str]:
+    """Build deterministic legal-basis lines for detected conflicts.
+
+    Args:
+        conflicts: Detected source conflicts.
+
+    Returns:
+        list[str]: Legal-basis lines describing the conflicts.
+    """
+    lines: list[str] = []
+    for conflict in conflicts:
+        lines.append(
+            f"يظهر التعارض في الدليلين {conflict.marker_a} و{conflict.marker_b} على النقطة القانونية نفسها ({conflict.reason})، لذلك يلزم عرض الخلاف صراحة وعدم الجزم بترجيح قاطع دون مراجعة إضافية."
+        )
+    return lines
+
+
+def _render_structured_payload(
+    payload: dict[str, Any],
+    citations: list[dict],
+    conflicts: list[ConflictSignal],
+) -> str:
+    """Render a parsed JSON answer plan into the final Arabic contract.
+
+    Args:
+        payload: Parsed JSON payload produced by the provider.
+        citations: Available serialized citations.
+        conflicts: Detected source conflicts for the current turn.
+
+    Returns:
+        str: Final answer rendered in the required legal sections.
+    """
+    markers = _resolve_source_indexes(payload, citations)
+    summary_lines = _normalize_generated_lines(payload.get("summary"))
+    legal_basis_lines = _normalize_generated_lines(payload.get("legal_basis"))
+
+    if conflicts:
+        conflict_summary = _build_conflict_summary_lines(conflicts)
+        conflict_basis = _build_conflict_basis_lines(conflicts)
+        summary_lines = conflict_summary + [line for line in summary_lines if line not in conflict_summary]
+        legal_basis_lines = conflict_basis + [line for line in legal_basis_lines if line not in conflict_basis]
+
+    summary_body = _normalize_list_lines(_append_markers_to_lines("\n".join(summary_lines), markers))
+    legal_basis_body = _normalize_list_lines(_append_markers_to_lines("\n".join(legal_basis_lines), markers))
+    used_markers = _citation_markers_from_text(f"{summary_body}\n{legal_basis_body}", citations)
+    sources_body = _rebuild_sources_section(citations, used_markers)
+
+    raw_notice = " ".join(_normalize_generated_lines(payload.get("notice"))) or DISCLAIMER_TEXT
+    if not DISCLAIMER_RE.search(raw_notice):
+        raw_notice = f"{raw_notice} {DISCLAIMER_TEXT}".strip()
+
+    if not summary_body or not legal_basis_body or not sources_body:
+        return ""
+
+    return (
+        "الخلاصة\n"
+        f"{summary_body}\n\n"
+        "الأساس القانوني\n"
+        f"{legal_basis_body}\n\n"
+        "المصادر\n"
+        f"{sources_body}\n\n"
+        "تنبيه\n"
+        f"{raw_notice}"
+    ).strip()
+
+
+def _attempt_structured_generation(
+    query: str,
+    legal_branch: str,
+    citations: list[dict],
+    conflicts: list[ConflictSignal],
+    provider: object,
+    model_key: str | None,
+) -> tuple[str | None, str]:
+    """Attempt JSON-first answer generation and render the final contract.
+
+    Args:
+        query: Raw user question.
+        legal_branch: Normalized branch filter.
+        citations: Available serialized citations.
+        conflicts: Detected source conflicts for the current turn.
+        provider: Provider client used for generation.
+        model_key: Optional explicit model override.
+
+    Returns:
+        tuple[str | None, str]: Rendered answer when successful and the raw
+        provider output used to derive it.
+    """
+    messages = [
+        {
+            "role": "system",
+            "content": _build_json_generation_system_prompt(citations, legal_branch, conflicts),
+        }
+    ]
+    messages.extend(_build_json_contract_example_messages())
+    messages.append(
+        {
+            "role": "user",
+            "content": _build_json_generation_user_prompt(query, citations),
+        }
+    )
+    raw_output = provider.generate(
+        messages=messages,
+        model_key=model_key,
+        temperature=0.0,
+    )
+    payload = _extract_json_payload(raw_output)
+    if payload is None:
+        return None, raw_output
+    return _render_structured_payload(payload, citations, conflicts) or None, raw_output
+
+
+def _repair_structured_generation(
+    query: str,
+    legal_branch: str,
+    citations: list[dict],
+    conflicts: list[ConflictSignal],
+    provider: object,
+    model_key: str | None,
+    failed_output: str,
+    reasons: list[str],
+) -> str | None:
+    """Ask the provider to repair an invalid structured output as JSON.
+
+    Args:
+        query: Raw user question.
+        legal_branch: Normalized branch filter.
+        citations: Available serialized citations.
+        conflicts: Detected source conflicts for the current turn.
+        provider: Provider client used for generation.
+        model_key: Optional explicit model override.
+        failed_output: Previous raw provider output or rendered answer.
+        reasons: Reasons why the first attempt was rejected.
+
+    Returns:
+        str | None: Re-rendered answer when repair succeeds.
+    """
+    reasons_text = "، ".join(reasons) if reasons else "تعذر تحليل المخرجات السابقة"
+    repair_user_prompt = (
+        f"{_build_json_generation_user_prompt(query, citations)}\n\n"
+        "أعد المحاولة في JSON فقط.\n"
+        f"أسباب الرفض: {reasons_text}\n"
+        "يجب أن تكون summary وlegal_basis قائمتين قصيرتين وكل سطر ينتهي باستشهاد صحيح.\n"
+        "إذا وُجد تعارض بين المصادر فاذكره صراحة في أول سطر من summary وأول سطر من legal_basis.\n"
+        "المخرجات المرفوضة:\n"
+        f"{failed_output}"
+    )
+    raw_output = provider.generate(
+        messages=[
+            {
+                "role": "system",
+                "content": _build_json_generation_system_prompt(citations, legal_branch, conflicts),
+            },
+            {
+                "role": "user",
+                "content": repair_user_prompt,
+            },
+        ],
+        model_key=model_key,
+        temperature=0.0,
+    )
+    payload = _extract_json_payload(raw_output)
+    if payload is None:
+        return None
+    return _render_structured_payload(payload, citations, conflicts) or None
 
 
 def _extract_section_body(answer: str, section_name: str) -> str:
@@ -400,6 +1244,64 @@ def _coerce_answer_to_citation_contract(answer: str, citations: list[dict]) -> s
     ).strip()
 
 
+def _salvage_unsectioned_answer(answer: str, citations: list[dict]) -> str:
+    """Convert a cited but unsectioned draft into the required final format.
+
+    Args:
+        answer: Raw provider answer before section normalization.
+        citations: Serialized citations available for the answer.
+
+    Returns:
+        str: Structured answer when the draft can be salvaged deterministically,
+        otherwise the original answer.
+    """
+    if not citations:
+        return answer
+
+    normalized = _normalize_heading_variants(answer)
+    if any(section in normalized for section in LEGAL_RESPONSE_SECTIONS):
+        return answer
+
+    cleaned_lines: list[str] = []
+    notice_lines: list[str] = []
+    for raw_line in normalized.splitlines():
+        line = raw_line.strip()
+        if not line or PRESENTATION_NOISE_RE.match(line):
+            continue
+        if DISCLAIMER_RE.search(line):
+            notice_lines.append(line.lstrip("-*• ").strip())
+            continue
+        if not line.startswith("- "):
+            line = f"- {line.lstrip('-*• ').strip()}"
+        if CITATION_MARKER_RE.search(line):
+            cleaned_lines.append(line)
+
+    if not cleaned_lines:
+        return answer
+
+    summary_count = min(3, max(1, len(cleaned_lines) // 2))
+    summary_lines = cleaned_lines[:summary_count]
+    basis_lines = cleaned_lines[summary_count:] or cleaned_lines[: min(len(cleaned_lines), 3)]
+    summary_body = _normalize_list_lines("\n".join(summary_lines))
+    legal_basis_body = _normalize_list_lines("\n".join(basis_lines))
+    used_markers = _citation_markers_from_text(f"{summary_body}\n{legal_basis_body}", citations)
+    sources_body = _rebuild_sources_section(citations, used_markers)
+    notice = notice_lines[0] if notice_lines else DISCLAIMER_TEXT
+    if not DISCLAIMER_RE.search(notice):
+        notice = f"{notice}\n{DISCLAIMER_TEXT}".strip()
+
+    return (
+        "الخلاصة\n"
+        f"{summary_body}\n\n"
+        "الأساس القانوني\n"
+        f"{legal_basis_body}\n\n"
+        "المصادر\n"
+        f"{sources_body}\n\n"
+        "تنبيه\n"
+        f"{notice}"
+    ).strip()
+
+
 def _canonicalize_structured_answer(answer: str) -> str:
     """Rebuild a structured answer into the exact required section order.
 
@@ -491,13 +1393,19 @@ def _ensure_legal_sections(answer: str) -> str:
     )
 
 
-def _validate_grounded_answer(answer: str, citations: list[dict], legal_branch: str) -> tuple[bool, list[str]]:
+def _validate_grounded_answer(
+    answer: str,
+    citations: list[dict],
+    legal_branch: str,
+    conflicts: list[ConflictSignal] | None = None,
+) -> tuple[bool, list[str]]:
     """Validate that the generated answer is grounded in the provided citations.
 
     Args:
         answer: Structured assistant answer after normalization.
         citations: Serialized citations attached to the answer.
         legal_branch: Normalized branch filter for the current turn.
+        conflicts: Detected source conflicts for the current turn.
 
     Returns:
         tuple[bool, list[str]]: Validation result and human-readable failure reasons.
@@ -531,6 +1439,9 @@ def _validate_grounded_answer(answer: str, citations: list[dict], legal_branch: 
 
     if DISCLAIMER_TEXT not in answer:
         reasons.append("missing_disclaimer")
+
+    if conflicts and not CONFLICT_NOTICE_RE.search(answer):
+        reasons.append("missing_conflict_notice")
 
     if legal_branch != "all":
         mismatched = [
@@ -614,7 +1525,83 @@ def _repair_invalid_answer(
     )
 
 
-def _build_grounded_fallback_response(query: str, citations: list[dict], legal_branch: str, reasons: list[str]) -> str:
+def _build_scaffold_regeneration_prompt(
+    query: str,
+    legal_branch: str,
+    citations: list[dict],
+    reasons: list[str],
+) -> str:
+    """Build a fresh-from-scratch regeneration prompt for strict providers.
+
+    Args:
+        query: Raw user query.
+        legal_branch: Normalized branch filter for the current turn.
+        citations: Serialized citations available to the answer.
+        reasons: Validation reasons from earlier failed attempts.
+
+    Returns:
+        str: Reset prompt that asks the model to fill the final template only.
+    """
+    branch_label = legal_branch_label(legal_branch) if legal_branch != "all" else "جميع الفروع القانونية"
+    reasons_text = "، ".join(reasons) if reasons else "فشل سابق في الالتزام بالقالب"
+    markers = ", ".join(citation["citation_marker"] for citation in citations[:8]) or "[1]"
+    return (
+        "أعد إنشاء الجواب من الصفر. تجاهل تمامًا أي مسودة سابقة ولا تشرح خطواتك.\n"
+        f"السؤال القانوني: {query}\n"
+        f"الفرع القانوني المطلوب: {branch_label}\n"
+        f"أسباب فشل المحاولات السابقة: {reasons_text}\n"
+        f"الاستشهادات المسموح بها فقط: {markers}\n\n"
+        "المصادر المتاحة:\n"
+        f"{_build_sources_block(citations)}\n\n"
+        "اكتب الرد النهائي فقط وفق هذا القالب الحرفي، وبحد أقصى ثلاث نقاط في كل من الخلاصة والأساس القانوني:\n"
+        f"{_answer_contract(citations)}"
+    )
+
+
+def _regenerate_answer_from_scaffold(
+    query: str,
+    legal_branch: str,
+    citations: list[dict],
+    reasons: list[str],
+    provider: object,
+    model_key: str | None,
+) -> str:
+    """Request a clean answer regeneration using an exact final scaffold.
+
+    Args:
+        query: Raw user query.
+        legal_branch: Normalized branch filter for the current turn.
+        citations: Serialized citations available for the answer.
+        reasons: Validation reasons from previous failed attempts.
+        provider: Provider client used for generation.
+        model_key: Optional explicit model override.
+
+    Returns:
+        str: Freshly generated answer draft.
+    """
+    system_prompt = (
+        "أنت محرر قانوني عربي شديد الانضباط. اكتب الرد النهائي فقط، والتزم حرفيًا بالعناوين الأربعة "
+        "وبالاستشهادات المسموح بها، ولا تضف أي تمهيد أو شرح أو Markdown."
+    )
+    user_prompt = _build_scaffold_regeneration_prompt(query, legal_branch, citations, reasons)
+    return provider.generate(
+        messages=[
+            {"role": "system", "content": system_prompt},
+            * _build_contract_example_messages(),
+            {"role": "user", "content": user_prompt},
+        ],
+        model_key=model_key,
+        temperature=0.0,
+    )
+
+
+def _build_grounded_fallback_response(
+    query: str,
+    citations: list[dict],
+    legal_branch: str,
+    reasons: list[str],
+    conflicts: list[ConflictSignal] | None = None,
+) -> str:
     """Build a deterministic grounded response when model output fails validation.
 
     Args:
@@ -622,6 +1609,7 @@ def _build_grounded_fallback_response(query: str, citations: list[dict], legal_b
         citations: Serialized citations available for the answer.
         legal_branch: Normalized branch filter for the current turn.
         reasons: Validation failure reasons.
+        conflicts: Detected source conflicts for the current turn.
 
     Returns:
         str: Structured Arabic response grounded directly in the citations.
@@ -637,6 +1625,16 @@ def _build_grounded_fallback_response(query: str, citations: list[dict], legal_b
     ]
     legal_basis_points: list[str] = []
     source_lines: list[str] = []
+
+    if conflicts:
+        summary_points.extend(
+            f"- توجد حالة تعارض بين {conflict.marker_a} و{conflict.marker_b}، لذلك لا يمكن تقديم نتيجة قانونية قاطعة قبل مراجعة المصدرين معًا."
+            for conflict in conflicts
+        )
+        legal_basis_points.extend(
+            f"- رُصد تعارض بين {conflict.marker_a} و{conflict.marker_b} ({conflict.reason}) على النقطة القانونية محل السؤال."
+            for conflict in conflicts
+        )
 
     for citation in top_citations:
         marker = citation["citation_marker"]
@@ -667,6 +1665,19 @@ def _build_grounded_fallback_response(query: str, citations: list[dict], legal_b
         + "\n".join(source_lines)
         + f"\n\nتنبيه\nتم استخدام هذا الرد الاحتياطي لأن الإجابة المولدة آلياً لم تحقق شروط التوثيق الكامل ({reasons_text}). {DISCLAIMER_TEXT}"
     )
+
+
+def _can_retry_from_scaffold(reasons: list[str]) -> bool:
+    """Return whether a failed answer can benefit from scaffold regeneration.
+
+    Args:
+        reasons: Validation reasons produced for a failed answer.
+
+    Returns:
+        bool: ``True`` when the failure is structural/citation-related rather
+        than a branch-selection issue.
+    """
+    return not any(reason.startswith("branch_mismatch") for reason in reasons)
 
 
 async def prepare_answer(
@@ -727,6 +1738,60 @@ async def prepare_answer(
     if not serialized_sources:
         answer = _build_insufficient_evidence_answer(legal_branch)
         return conversation, answer, [], selected_provider_name, body.model_key
+    authority_conflicts = _detect_authority_conflicts(serialized_sources)
+    if authority_conflicts:
+        answer = _build_conflict_response(body.message, legal_branch, authority_conflicts, serialized_sources)
+        return conversation, answer, serialized_sources, selected_provider_name, body.model_key
+
+    signal_conflicts = _detect_source_conflicts(serialized_sources)
+    if signal_conflicts:
+        answer = _build_signal_conflict_response(body.message, legal_branch, signal_conflicts, serialized_sources)
+        return conversation, answer, serialized_sources, selected_provider_name, body.model_key
+
+    structured_answer, _structured_raw_output = _attempt_structured_generation(
+        query=body.message,
+        legal_branch=legal_branch,
+        citations=serialized_sources,
+        conflicts=[],
+        provider=selected_provider,
+        model_key=body.model_key,
+    )
+    if structured_answer:
+        structured_answer = _ensure_legal_sections(structured_answer)
+        structured_answer = _coerce_answer_to_citation_contract(structured_answer, serialized_sources)
+        structured_valid, structured_reasons = _validate_grounded_answer(
+            structured_answer,
+            serialized_sources,
+            legal_branch,
+        )
+        if structured_valid:
+            return conversation, structured_answer, serialized_sources, selected_provider_name, body.model_key
+
+        repaired_structured_answer = _repair_structured_generation(
+            query=body.message,
+            legal_branch=legal_branch,
+            citations=serialized_sources,
+            conflicts=[],
+            provider=selected_provider,
+            model_key=body.model_key,
+            failed_output=structured_answer,
+            reasons=structured_reasons,
+        )
+        if repaired_structured_answer:
+            repaired_structured_answer = _ensure_legal_sections(repaired_structured_answer)
+            repaired_structured_answer = _coerce_answer_to_citation_contract(
+                repaired_structured_answer,
+                serialized_sources,
+            )
+            repaired_structured_valid, _ = _validate_grounded_answer(
+                repaired_structured_answer,
+                serialized_sources,
+                legal_branch,
+            )
+            if repaired_structured_valid:
+                return conversation, repaired_structured_answer, serialized_sources, selected_provider_name, body.model_key
+    else:
+        structured_reasons = ["invalid_structured_output"]
 
     history_stmt = (
         select(Message)
@@ -752,6 +1817,7 @@ async def prepare_answer(
         model_key=body.model_key,
         temperature=0.0,
     )
+    answer = _salvage_unsectioned_answer(answer, serialized_sources)
     answer = _ensure_legal_sections(answer)
     answer = _coerce_answer_to_citation_contract(answer, serialized_sources)
     is_valid, reasons = _validate_grounded_answer(answer, serialized_sources, legal_branch)
@@ -766,11 +1832,32 @@ async def prepare_answer(
             provider=selected_provider,
             model_key=body.model_key,
         )
+        repaired_answer = _salvage_unsectioned_answer(repaired_answer, serialized_sources)
         repaired_answer = _ensure_legal_sections(repaired_answer)
         repaired_answer = _coerce_answer_to_citation_contract(repaired_answer, serialized_sources)
         repaired_valid, repaired_reasons = _validate_grounded_answer(repaired_answer, serialized_sources, legal_branch)
         if repaired_valid:
             return conversation, repaired_answer, serialized_sources, selected_provider_name, body.model_key
+        if _can_retry_from_scaffold(repaired_reasons):
+            scaffold_answer = _regenerate_answer_from_scaffold(
+                query=body.message,
+                legal_branch=legal_branch,
+                citations=serialized_sources,
+                reasons=structured_reasons + repaired_reasons,
+                provider=selected_provider,
+                model_key=body.model_key,
+            )
+            scaffold_answer = _salvage_unsectioned_answer(scaffold_answer, serialized_sources)
+            scaffold_answer = _ensure_legal_sections(scaffold_answer)
+            scaffold_answer = _coerce_answer_to_citation_contract(scaffold_answer, serialized_sources)
+            scaffold_valid, scaffold_reasons = _validate_grounded_answer(
+                scaffold_answer,
+                serialized_sources,
+                legal_branch,
+            )
+            if scaffold_valid:
+                return conversation, scaffold_answer, serialized_sources, selected_provider_name, body.model_key
+            repaired_reasons = scaffold_reasons
         answer = _build_grounded_fallback_response(body.message, serialized_sources, legal_branch, repaired_reasons)
 
     return conversation, answer, serialized_sources, selected_provider_name, body.model_key
