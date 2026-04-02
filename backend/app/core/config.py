@@ -4,25 +4,13 @@ from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.services.legal_source_catalog import load_default_legal_source_catalog
+
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 REPO_ROOT = BACKEND_DIR.parent
-DEFAULT_LEGAL_WEB_ALLOWED_DOMAINS = (
-    "egypt.gov.eg",
-    "emj-eg.com",
-    "esc.gov.eg",
-    "hccourt.gov.eg",
-    "lawegypt.net",
-    "manshurat.org",
-    "lawerlaws.com",
-    "sajplus.com",
-    "qanony.app",
-    "moohamy.com",
-    "estisharti.com",
-    "guides.loc.gov",
-    "egyptjustice.com",
-    "egyptlaws.com",
-    "nyulawglobal.org",
+DEFAULT_LEGAL_WEB_ALLOWED_DOMAINS = ",".join(
+    entry.domain for entry in load_default_legal_source_catalog()
 )
 
 
@@ -75,9 +63,7 @@ class Settings(BaseSettings):
     search_max_results: int = 5
     local_top_k: int = 6
     web_top_k: int = 3
-    legal_web_allowed_domains: str = Field(
-        default=",".join(DEFAULT_LEGAL_WEB_ALLOWED_DOMAINS)
-    )
+    legal_web_allowed_domains: str = Field(default=DEFAULT_LEGAL_WEB_ALLOWED_DOMAINS)
     vision_native_text_threshold: int = 120
     vision_max_pages: int = 20
     chunk_size: int = 1200

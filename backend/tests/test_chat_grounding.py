@@ -4,6 +4,7 @@ from app.services.chat_service import (
     _build_grounded_fallback_response,
     _build_insufficient_evidence_answer,
     _build_repair_user_prompt,
+    _build_supplementary_only_answer,
     _build_signal_conflict_response,
     _coerce_answer_to_citation_contract,
     _detect_authority_conflicts,
@@ -72,6 +73,65 @@ def test_validate_grounded_answer_rejects_missing_citations() -> None:
     assert "uncited_section:الخلاصة" in reasons
     assert "uncited_section:الأساس القانوني" in reasons
     assert "uncited_sources_section" in reasons
+
+
+def test_validate_grounded_answer_rejects_supplementary_web_as_only_support() -> None:
+    """Reject authoritative-looking answers grounded only in supplementary web sources."""
+    citations = [
+        {
+            "index": 1,
+            "kind": "web",
+            "citation_marker": "[1]",
+            "citation_label": "محامي دوت كوم",
+            "excerpt": "تقدم هذه الصفحة شرحاً عاماً للمسألة القانونية.",
+            "legal_branch": "civil",
+            "trust_tier": 3,
+            "can_support_authoritative_claims": False,
+        }
+    ]
+    answer = (
+        "الخلاصة\n"
+        "- الحكم القانوني النهائي هو كذا [1].\n\n"
+        "الأساس القانوني\n"
+        "- يستند هذا الجزم إلى المصدر المذكور [1].\n\n"
+        "المصادر\n"
+        "- [1] محامي دوت كوم - مرجع تكميلي غير رسمي\n\n"
+        "تنبيه\n"
+        "هذا الرد لأغراض معلوماتية عامة ولا يغني عن استشارة محام مرخص."
+    )
+
+    is_valid, reasons = _validate_grounded_answer(answer, citations, "civil")
+
+    assert is_valid is False
+    assert "supplementary_web_only" in reasons
+
+
+def test_build_supplementary_only_answer_surfaces_non_authoritative_status() -> None:
+    """Explain clearly when only non-authoritative web references were found."""
+    citations = [
+        {
+            "index": 1,
+            "kind": "web",
+            "citation_marker": "[1]",
+            "citation_label": "محامي دوت كوم",
+            "title": "محامي دوت كوم",
+            "excerpt": "شرح عام للمسألة القانونية.",
+            "legal_branch": "family",
+            "trust_tier": 3,
+            "can_support_authoritative_claims": False,
+        }
+    ]
+
+    response = _build_supplementary_only_answer(
+        "ما الحكم القانوني؟",
+        "family",
+        citations,
+    )
+
+    assert "الخلاصة" in response
+    assert "مرجع تكميلي غير رسمي" in response
+    assert "لا أستطيع تقديم إجابة قانونية قاطعة" in response
+    assert "[1]" in response
 
 
 def test_build_grounded_fallback_response_uses_available_citations() -> None:

@@ -26,6 +26,10 @@ FILTER_LAW_RE = re.compile(r"(?:القانون|قانون)\s+رقم\s+(\d+)\s+ل
 FILTER_ARTICLE_RE = re.compile(r"(?:مادة|المادة)\s*(?:رقم\s*)?(\d+)")
 FILTER_COURT_RE = re.compile(r"(محكمة النقض|المحكمة الدستورية العليا|مجلس الدولة)")
 FILTER_YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
+AUTHORITATIVE_QUERY_RE = re.compile(
+    r"(?:القانون|قانون|مادة|المادة|لائحة|قرار|مرسوم|دستور|الدستور|"
+    r"محكمة|اختصاص|طعن|استئناف|نقض|إجراءات|إجراء|توثيق|تسجيل|قيد|رسوم)"
+)
 WHITESPACE_RE = re.compile(r"\s+")
 
 
@@ -49,6 +53,12 @@ class SourceEvidence:
         document_id: Uploaded-document id for local sources.
         score: Retrieval or lexical score when available.
         legal_branch: Classified legal branch for the evidence.
+        source_category: Internal source category for web evidence.
+        source_category_label: Human-readable category label for the source.
+        trust_tier: Lower numbers indicate stronger trust.
+        can_support_authoritative_claims: Whether the source may substantively
+            support legal conclusions instead of only providing context.
+        display_name: Curated source display name when available.
     """
 
     kind: str
@@ -66,6 +76,11 @@ class SourceEvidence:
     document_id: int | None = None
     score: float | None = None
     legal_branch: str | None = None
+    source_category: str | None = None
+    source_category_label: str | None = None
+    trust_tier: int | None = None
+    can_support_authoritative_claims: bool = True
+    display_name: str | None = None
 
     def to_message_citation(self) -> dict:
         """Convert evidence into the persisted message-citation schema.
@@ -91,6 +106,11 @@ class SourceEvidence:
             "file_name": self.title if self.kind == "document" else None,
             "document_id": self.document_id,
             "legal_branch": self.legal_branch,
+            "source_category": self.source_category,
+            "source_category_label": self.source_category_label,
+            "trust_tier": self.trust_tier,
+            "can_support_authoritative_claims": self.can_support_authoritative_claims,
+            "display_name": self.display_name,
         }
 
 
@@ -270,11 +290,113 @@ def build_web_search_query(query: str, legal_branch: str | None) -> str:
     return f"{query} {legal_branch_label(normalized_branch)} {legal_branch_search_hint(normalized_branch)}".strip()
 
 
+def _is_authoritative_query(query: str) -> bool:
+    """Return whether a query asks for a legal rule, text, or official procedure.
+
+    Args:
+        query: Raw user question.
+
+    Returns:
+        bool: ``True`` when the query should prefer authoritative legal sources.
+    """
+    return bool(AUTHORITATIVE_QUERY_RE.search(query or ""))
+
+
 def _score_passage(query_terms: list[str], passage: str) -> float:
     """Compute a simple lexical relevance score for a candidate passage."""
     text = passage.lower()
     matches = sum(1 for term in query_terms if term in text)
     return matches / max(len(query_terms), 1)
+
+
+def _is_responsive_web_evidence(
+    source: SourceEvidence,
+    filters: dict[str, str | None],
+) -> bool:
+    """Return whether a web source meaningfully responds to the legal query.
+
+    Args:
+        source: Candidate web evidence item.
+        filters: Structured legal filters extracted from the query.
+
+    Returns:
+        bool: ``True`` when the source appears relevant enough to keep.
+    """
+    if (source.score or 0.0) >= 0.2:
+        return True
+    excerpt = str(source.excerpt or "")
+    for value in (
+        filters.get("law_number"),
+        filters.get("law_year"),
+        filters.get("article_number"),
+        filters.get("court"),
+    ):
+        if value and value in excerpt:
+            return True
+    return (source.score or 0.0) > 0.0 and len(excerpt.strip()) >= 120
+
+
+def _rank_web_sources(evidence: list[SourceEvidence]) -> list[SourceEvidence]:
+    """Return web evidence ordered by trust tier and passage relevance.
+
+    Args:
+        evidence: Raw web evidence candidates.
+
+    Returns:
+        list[SourceEvidence]: Ranked web evidence.
+    """
+    return sorted(
+        evidence,
+        key=lambda item: (
+            item.trust_tier if item.trust_tier is not None else 99,
+            -(item.score or 0.0),
+            item.title,
+        ),
+    )
+
+
+def _select_web_evidence(
+    evidence: list[SourceEvidence],
+    query: str,
+    filters: dict[str, str | None],
+    top_k: int,
+) -> list[SourceEvidence]:
+    """Apply trust-tier gating to ranked web evidence.
+
+    Args:
+        evidence: Raw web evidence candidates.
+        query: Raw user legal question.
+        filters: Structured legal filters extracted from the query.
+        top_k: Maximum number of web sources to return.
+
+    Returns:
+        list[SourceEvidence]: Trust-gated web evidence for the answer.
+    """
+    if not evidence:
+        return []
+
+    ranked = _rank_web_sources(evidence)
+    responsive = [item for item in ranked if _is_responsive_web_evidence(item, filters)]
+    if not responsive:
+        return ranked[:top_k]
+
+    tier_one = [item for item in responsive if item.trust_tier == 1]
+    tier_two = [item for item in responsive if item.trust_tier == 2]
+    supplementary = [
+        item
+        for item in responsive
+        if item.trust_tier not in {1, 2} or not item.can_support_authoritative_claims
+    ]
+    if _is_authoritative_query(query) and tier_one:
+        return tier_one[:top_k]
+    if tier_one:
+        return (tier_one + tier_two)[:top_k]
+    if tier_two:
+        primary = tier_two[:top_k]
+        if len(primary) < top_k:
+            primary.extend(supplementary[: top_k - len(primary)])
+        return primary[:top_k]
+    return supplementary[:top_k]
 
 
 async def _fetch_url_text(
@@ -374,11 +496,12 @@ async def retrieve_web_sources(
     config = app_settings or settings
     manager = SearchManager(config)
     normalized_branch = normalize_branch_filter(legal_branch)
+    filters = _extract_filters(query)
     search_results = await manager.search(build_web_search_query(query, normalized_branch))
     query_terms = _query_terms(query)
     evidence: list[SourceEvidence] = []
 
-    for result in search_results[: config.web_top_k]:
+    for result in search_results:
         try:
             text, resolved_title = await _fetch_url_text(
                 db=db,
@@ -398,16 +521,25 @@ async def retrieve_web_sources(
             reverse=True,
         )
         best_passage, score = scored[0]
-        citation_label = resolved_title or result.title or result.url
+        source_entry = manager.get_source_entry(result.url)
+        title = resolved_title or result.title or result.url
+        citation_label = source_entry.display_name if source_entry else title
         evidence.append(
             SourceEvidence(
                 kind="web",
-                title=resolved_title or result.title or result.url,
+                title=title,
                 citation_label=citation_label,
                 excerpt=best_passage[:900].strip(),
                 url=result.url,
                 score=score,
                 legal_branch=normalized_branch if normalized_branch != "all" else "general",
+                source_category=source_entry.category if source_entry else None,
+                source_category_label=source_entry.category_label if source_entry else None,
+                trust_tier=source_entry.trust_tier if source_entry else None,
+                can_support_authoritative_claims=(
+                    source_entry.can_support_authoritative_claims if source_entry else False
+                ),
+                display_name=source_entry.display_name if source_entry else title,
             )
         )
-    return evidence
+    return _select_web_evidence(evidence, query, filters, config.web_top_k)

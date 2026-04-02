@@ -14,6 +14,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.core.config import get_settings  # noqa: E402
+from app.services.legal_source_catalog import load_default_legal_source_catalog  # noqa: E402
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -38,20 +39,8 @@ class AllowlistSmokeResult:
 def _canonical_url_for(domain: str) -> str:
     """Return the canonical smoke-test URL for an allowlisted domain."""
     mapping = {
-        "register.cc.gov.eg": "https://register.cc.gov.eg/legislations",
-        "cc.gov.eg": "https://www.cc.gov.eg/",
-        "sccourt.gov.eg": "https://www.sccourt.gov.eg/",
-        "emj-eg.com": "https://emj-eg.com/",
-        "presidency.eg": "https://www.presidency.eg/",
-        "cabinet.gov.eg": "https://www.cabinet.gov.eg/",
-        "moj.gov.eg": "https://moj.gov.eg/",
-        "aljaridaofficial.gov.eg": "https://aljaridaofficial.gov.eg/",
-        "fra.gov.eg": "https://www.fra.gov.eg/",
-        "cbe.org.eg": "https://www.cbe.org.eg/",
-        "eta.gov.eg": "https://eta.gov.eg/",
-        "gafi.gov.eg": "https://www.gafi.gov.eg/",
-        "ntra.gov.eg": "https://www.ntra.gov.eg/",
-        "edaegypt.gov.eg": "https://edaegypt.gov.eg/",
+        entry.domain: entry.seed_url
+        for entry in load_default_legal_source_catalog()
     }
     return mapping.get(domain, f"https://{domain}/")
 

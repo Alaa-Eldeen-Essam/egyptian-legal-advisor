@@ -71,6 +71,12 @@ class SourceItem(BaseModel):
         url: Canonical URL for web citations.
         document_id: Internal uploaded-document identifier when relevant.
         legal_branch: Classified legal branch for the cited source.
+        source_category: Internal source category for web citations.
+        source_category_label: Human-readable category label for the source.
+        trust_tier: Lower numbers indicate stronger source trust.
+        can_support_authoritative_claims: Whether the source can substantively
+            support legal conclusions.
+        display_name: Curated source display name when available.
     """
 
     kind: Literal["document", "web"]
@@ -87,6 +93,11 @@ class SourceItem(BaseModel):
     url: str | None = None
     document_id: int | None = None
     legal_branch: str | None = None
+    source_category: str | None = None
+    source_category_label: str | None = None
+    trust_tier: int | None = None
+    can_support_authoritative_claims: bool | None = None
+    display_name: str | None = None
 
 
 class ConversationSummary(BaseModel):

@@ -9,7 +9,11 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
-from app.core.config import DEFAULT_LEGAL_WEB_ALLOWED_DOMAINS
+from app.services.legal_source_catalog import (
+    LegalSourceCatalogEntry,
+    build_active_source_catalog,
+    load_default_legal_source_catalog,
+)
 from app.services.search_providers.base import SearchResult
 
 
@@ -39,19 +43,19 @@ def _host_matches(domain: str, allowed_domain: str) -> bool:
     return domain == allowed_domain or domain.endswith(f".{allowed_domain}")
 
 
-def _matching_allowed_domain(domain: str, allowed_domains: list[str]) -> str | None:
-    """Return the matching allowlisted domain for a host when one exists.
+def _matching_allowed_entry(domain: str, catalog_entries: list[LegalSourceCatalogEntry]) -> LegalSourceCatalogEntry | None:
+    """Return the matching allowlisted catalog entry for a host when one exists.
 
     Args:
         domain: Host extracted from a search result URL.
-        allowed_domains: Ordered allowlisted hostnames.
+        catalog_entries: Ordered curated source entries.
 
     Returns:
-        str | None: Matching allowlisted hostname, if any.
+        LegalSourceCatalogEntry | None: Matching source entry, if any.
     """
-    for allowed_domain in allowed_domains:
-        if _host_matches(domain, allowed_domain):
-            return allowed_domain
+    for entry in catalog_entries:
+        if _host_matches(domain, entry.domain):
+            return entry
     return None
 
 
@@ -127,10 +131,13 @@ class SearchManager:
             settings: Loaded application settings object.
         """
         self.settings = settings
-        self.allowed_domains = _normalize_domains(
+        configured_domains = _normalize_domains(
             getattr(settings, "allowed_domains", None)
             or getattr(settings, "legal_web_allowed_domains", None)
-        ) or list(DEFAULT_LEGAL_WEB_ALLOWED_DOMAINS)
+        )
+        base_catalog = load_default_legal_source_catalog()
+        self.source_catalog = list(build_active_source_catalog(base_catalog, configured_domains))
+        self.allowed_domains = [entry.domain for entry in self.source_catalog]
         self.backend_order = _parse_backend_order(getattr(settings, "search_backends", None))
         self.search_timeout_seconds = float(getattr(settings, "search_timeout_seconds", 20.0))
         self.search_max_results = int(getattr(settings, "search_max_results", 5))
@@ -152,7 +159,19 @@ class SearchManager:
         domain = urlparse(result.url or "").netloc.lower()
         if not domain:
             return False
-        return any(_host_matches(domain, allowed) for allowed in self.allowed_domains)
+        return _matching_allowed_entry(domain, self.source_catalog) is not None
+
+    def get_source_entry(self, url: str) -> LegalSourceCatalogEntry | None:
+        """Return curated catalog metadata for a result URL.
+
+        Args:
+            url: Result URL whose hostname should be matched.
+
+        Returns:
+            LegalSourceCatalogEntry | None: Matching source-catalog entry.
+        """
+        domain = urlparse(url or "").netloc.lower()
+        return _matching_allowed_entry(domain, self.source_catalog)
 
     def _filter_results(self, results: list[SearchResult]) -> list[SearchResult]:
         """Filter out disallowed domains and duplicate URLs.
@@ -176,26 +195,26 @@ class SearchManager:
         ranked = sorted(
             enumerate(filtered),
             key=lambda item: (
-                self._domain_priority(item[1].url or ""),
+                self._result_priority(item[1].url or ""),
                 item[0],
             ),
         )
         return [item for _, item in ranked]
 
-    def _domain_priority(self, url: str) -> int:
-        """Return the allowlist priority for a result URL.
+    def _result_priority(self, url: str) -> tuple[int, int]:
+        """Return the trust-aware ranking priority for a result URL.
 
         Args:
             url: Result URL whose hostname should be ranked.
 
         Returns:
-            int: Lower values indicate higher priority.
+            tuple[int, int]: Lower values indicate higher trust and earlier
+            curated ordering.
         """
-        domain = urlparse(url).netloc.lower()
-        matched_domain = _matching_allowed_domain(domain, self.allowed_domains)
-        if matched_domain is None:
-            return len(self.allowed_domains)
-        return self.allowed_domains.index(matched_domain)
+        entry = self.get_source_entry(url)
+        if entry is None:
+            return (99, 99)
+        return (entry.trust_tier, entry.order)
 
     def _search_serper(self, query: str) -> list[SearchResult]:
         """Search via Serper when an API key is configured.

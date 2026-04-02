@@ -452,7 +452,8 @@ def _answer_contract(citations: list[dict]) -> str:
         "الأساس القانوني\n"
         f"- اذكر النص أو المادة أو الحكم المعتمد، وكل سطر يجب أن ينتهي باستشهاد صحيح مثل {marker_examples}.\n\n"
         "المصادر\n"
-        "- اكتب سطراً مستقلاً لكل مصدر مستخدم، بصيغة تبدأ برقم الاستشهاد ثم اسم المصدر.\n\n"
+        "- اكتب سطراً مستقلاً لكل مصدر مستخدم، بصيغة تبدأ برقم الاستشهاد ثم اسم المصدر.\n"
+        "- إذا كان المصدر مرجعاً تكميلياً غير رسمي أو مرجعاً دولياً تكميلياً فاذكر هذا الوصف صراحة في نفس السطر.\n\n"
         "تنبيه\n"
         f"{DISCLAIMER_TEXT}"
     )
@@ -479,7 +480,8 @@ def _build_generation_user_prompt(query: str, legal_branch: str, citations: list
         "1. الأقسام الأربعة موجودة بالترتيب: الخلاصة، الأساس القانوني، المصادر، تنبيه.\n"
         "2. كل سطر في الخلاصة والأساس القانوني ينتهي باستشهاد صحيح من القائمة المتاحة.\n"
         "3. قسم المصادر يذكر فقط الاستشهادات المستخدمة فعلاً في الرد.\n"
-        "4. لا تكرر أسماء الأقسام داخل جسم الأقسام، ولا تستخدم Markdown أو عناوين إضافية.\n"
+        "4. إذا استخدمت مرجعاً ويبياً غير رسمي أو مرجعاً دولياً تكميلياً فلا تجعله السند الوحيد لنتيجة قانونية قاطعة، واذكر وصفه صراحة في قسم المصادر.\n"
+        "5. لا تكرر أسماء الأقسام داخل جسم الأقسام، ولا تستخدم Markdown أو عناوين إضافية.\n"
         "أعط الرد النهائي فقط."
     )
 
@@ -672,6 +674,54 @@ def _build_conflict_guidance(conflicts: list[ConflictSignal]) -> str:
     return "\n".join(lines)
 
 
+def _citation_is_supplementary_web(citation: dict) -> bool:
+    """Return whether a citation is a non-authoritative web reference.
+
+    Args:
+        citation: Serialized citation payload.
+
+    Returns:
+        bool: ``True`` when the citation is a web source that may only provide
+        supplementary context.
+    """
+    return citation.get("kind") == "web" and not bool(citation.get("can_support_authoritative_claims", False))
+
+
+def _citation_support_label(citation: dict) -> str:
+    """Return a human-readable support label for one citation.
+
+    Args:
+        citation: Serialized citation payload.
+
+    Returns:
+        str: Arabic support label used in prompts and rendered sources.
+    """
+    if citation.get("kind") == "document":
+        return "مستند مرفوع"
+    if _citation_is_supplementary_web(citation):
+        if (citation.get("trust_tier") or 99) == 4:
+            return "مرجع دولي تكميلي"
+        return "مرجع تكميلي غير رسمي"
+    return "مصدر ويب يمكن الاستناد إليه"
+
+
+def _has_authoritative_support(citations: list[dict]) -> bool:
+    """Return whether a citation set includes authoritative support.
+
+    Args:
+        citations: Serialized citations selected for the current answer.
+
+    Returns:
+        bool: ``True`` when at least one citation is an uploaded document or an
+        authoritative allowlisted web source.
+    """
+    return any(
+        citation.get("kind") == "document"
+        or bool(citation.get("can_support_authoritative_claims", False))
+        for citation in citations
+    )
+
+
 def _build_sources_block(sources: list[dict]) -> str:
     """Format serialized sources into a structured evidence block.
 
@@ -683,9 +733,16 @@ def _build_sources_block(sources: list[dict]) -> str:
     """
     lines: list[str] = []
     for source in sources:
+        source_support_label = _citation_support_label(source)
         lines.append(f"مصدر {source['citation_marker']}")
         lines.append(f"العنوان: {source.get('title') or source.get('citation_label') or 'مصدر قانوني'}")
         lines.append(f"وصف الاستشهاد: {source.get('citation_label') or source.get('title') or source['citation_marker']}")
+        if source.get("kind") == "web":
+            if source.get("source_category_label"):
+                lines.append(f"فئة المصدر: {source['source_category_label']}")
+            if source.get("trust_tier") is not None:
+                lines.append(f"مستوى الثقة: Tier {source['trust_tier']}")
+            lines.append(f"طبيعة الاستناد: {source_support_label}")
         if source.get("legal_branch"):
             lines.append(f"الفرع القانوني: {legal_branch_label(source['legal_branch'])}")
         if source.get("article_number"):
@@ -753,6 +810,7 @@ def _build_json_generation_system_prompt(
         f"الفرع القانوني المطلوب: {branch_label}.",
         f"الاستشهادات المسموح بها فقط: {markers}.",
         "لا تستخدم أي أرقام استشهاد خارج القائمة المتاحة.",
+        "إذا كان المصدر الويبي مرجعاً تكميلياً غير رسمي أو مرجعاً دولياً تكميلياً فلا تجعله السند الوحيد لنتيجة قانونية قاطعة.",
         "إذا كانت الأدلة غير كافية أو متعارضة فاذكر ذلك بوضوح داخل summary وlegal_basis.",
         "البنية المطلوبة حرفيًا:",
         json.dumps(
@@ -1194,7 +1252,11 @@ def _rebuild_sources_section(citations: list[dict], used_markers: list[str]) -> 
         marker = citation["citation_marker"]
         if marker not in marker_set:
             continue
-        lines.append(f"- {marker} {citation.get('citation_label') or citation.get('title') or 'مصدر'}")
+        source_line = f"- {marker} {citation.get('citation_label') or citation.get('title') or 'مصدر'}"
+        support_label = _citation_support_label(citation)
+        if citation.get("kind") == "web" and support_label:
+            source_line = f"{source_line} - {support_label}"
+        lines.append(source_line)
     return "\n".join(lines).strip()
 
 
@@ -1368,6 +1430,51 @@ def _build_insufficient_evidence_answer(legal_branch: str) -> str:
     )
 
 
+def _build_supplementary_only_answer(
+    query: str,
+    legal_branch: str,
+    citations: list[dict],
+) -> str:
+    """Build a deterministic response when only supplementary web sources exist.
+
+    Args:
+        query: Raw user legal question.
+        legal_branch: Normalized branch filter for the current turn.
+        citations: Serialized supplementary citations selected for the answer.
+
+    Returns:
+        str: Structured Arabic answer that refuses to treat supplementary web
+        references as authoritative legal support.
+    """
+    branch_context = (
+        f"ضمن فرع {legal_branch_label(legal_branch)}"
+        if legal_branch != "all"
+        else "ضمن الفروع القانونية المتاحة"
+    )
+    used_markers = [citation["citation_marker"] for citation in citations]
+    sources_body = _rebuild_sources_section(citations, used_markers)
+    summary_lines = [
+        f"- لا أستطيع تقديم إجابة قانونية قاطعة عن السؤال '{query}' {branch_context} لأن المتاح حالياً مجرد مراجع ويب تكميلية غير رسمية وليست نصوصاً رسمية أو مستندات مرفوعة."
+    ]
+    basis_lines = [
+        "- المصادر الويبية المتاحة تساعد في الفهم الأولي أو المقارنة، لكنها لا تكفي وحدها كسند قانوني نهائي لإثبات حكم أو إجراء أو نص قانوني."
+    ]
+    for citation in citations[:3]:
+        basis_lines.append(
+            f"- {citation['citation_marker']} {citation.get('citation_label') or citation.get('title') or 'مصدر'}: {_citation_support_label(citation)}."
+        )
+    return (
+        "الخلاصة\n"
+        + "\n".join(summary_lines)
+        + "\n\nالأساس القانوني\n"
+        + "\n".join(basis_lines)
+        + "\n\nالمصادر\n"
+        + sources_body
+        + "\n\nتنبيه\n"
+        + f"{DISCLAIMER_TEXT}"
+    ).strip()
+
+
 def _ensure_legal_sections(answer: str) -> str:
     """Force responses to follow the chat contract's required sections.
 
@@ -1391,6 +1498,45 @@ def _ensure_legal_sections(answer: str) -> str:
         "المصادر\nراجع الاستشهادات المدرجة في الرد والمصادر المرفقة.\n\n"
         f"تنبيه\n{DISCLAIMER_TEXT}"
     )
+
+
+def _substantive_citations_from_answer(answer: str, citations: list[dict]) -> list[dict]:
+    """Return citations referenced in the substantive answer sections.
+
+    Args:
+        answer: Structured assistant answer after normalization.
+        citations: Serialized citations attached to the answer.
+
+    Returns:
+        list[dict]: Citations referenced in ``الخلاصة`` or ``الأساس القانوني``.
+    """
+    substantive_text = "\n".join(
+        [
+            _extract_section_body(answer, "الخلاصة"),
+            _extract_section_body(answer, "الأساس القانوني"),
+        ]
+    )
+    used_indexes = {
+        int(match.group(1))
+        for match in CITATION_MARKER_RE.finditer(substantive_text)
+    }
+    return [citation for citation in citations if citation["index"] in used_indexes]
+
+
+def _sources_line_for_marker(sources_body: str, marker: str) -> str:
+    """Return the line from the sources section that corresponds to one marker.
+
+    Args:
+        sources_body: Rendered ``المصادر`` section body.
+        marker: Citation marker such as ``[1]``.
+
+    Returns:
+        str: Matching source line, or an empty string when absent.
+    """
+    for line in sources_body.splitlines():
+        if marker in line:
+            return line
+    return ""
 
 
 def _validate_grounded_answer(
@@ -1436,6 +1582,20 @@ def _validate_grounded_answer(
         reasons.append("missing_sources_section")
     elif not CITATION_MARKER_RE.search(sources_body):
         reasons.append("uncited_sources_section")
+
+    substantive_citations = _substantive_citations_from_answer(answer, citations)
+    supplementary_citations = [
+        citation
+        for citation in substantive_citations
+        if _citation_is_supplementary_web(citation)
+    ]
+    if supplementary_citations and not _has_authoritative_support(substantive_citations):
+        reasons.append("supplementary_web_only")
+    for citation in supplementary_citations:
+        source_line = _sources_line_for_marker(sources_body, citation["citation_marker"])
+        support_label = _citation_support_label(citation)
+        if support_label not in source_line:
+            reasons.append(f"unlabeled_supplementary_source:{citation['index']}")
 
     if DISCLAIMER_TEXT not in answer:
         reasons.append("missing_disclaimer")
@@ -1738,6 +1898,9 @@ async def prepare_answer(
     if not serialized_sources:
         answer = _build_insufficient_evidence_answer(legal_branch)
         return conversation, answer, [], selected_provider_name, body.model_key
+    if all(citation.get("kind") == "web" for citation in serialized_sources) and not _has_authoritative_support(serialized_sources):
+        answer = _build_supplementary_only_answer(body.message, legal_branch, serialized_sources)
+        return conversation, answer, serialized_sources, selected_provider_name, body.model_key
     authority_conflicts = _detect_authority_conflicts(serialized_sources)
     if authority_conflicts:
         answer = _build_conflict_response(body.message, legal_branch, authority_conflicts, serialized_sources)
