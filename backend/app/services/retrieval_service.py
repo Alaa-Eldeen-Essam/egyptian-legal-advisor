@@ -31,6 +31,7 @@ AUTHORITATIVE_QUERY_RE = re.compile(
     r"محكمة|اختصاص|طعن|استئناف|نقض|إجراءات|إجراء|توثيق|تسجيل|قيد|رسوم)"
 )
 WHITESPACE_RE = re.compile(r"\s+")
+INLINE_WHITESPACE_RE = re.compile(r"[^\S\r\n]+")
 
 
 @dataclass
@@ -41,7 +42,7 @@ class SourceEvidence:
         kind: Source origin, either ``document`` or ``web``.
         title: Human-readable source title.
         citation_label: Short label shown beside the citation marker.
-        excerpt: Supporting source excerpt.
+        excerpt: Short preview snippet shown in rendered citations and the UI.
         page: Document page number when available.
         article_number: Detected article number when available.
         law_number: Detected law number when available.
@@ -59,6 +60,14 @@ class SourceEvidence:
         can_support_authoritative_claims: Whether the source may substantively
             support legal conclusions instead of only providing context.
         display_name: Curated source display name when available.
+        grounding_text: Internal evidence body used for prompting and conflict
+            detection. For web sources this can contain the full page or a
+            deterministic compaction of the full page.
+        preview_excerpt: Internal display excerpt retained separately from the
+            grounding body for web sources.
+        content_scope: Whether the web grounding body reflects the full page
+            or a compacted representation of that page.
+        content_truncated: Whether the grounding body was compacted or trimmed.
     """
 
     kind: str
@@ -81,6 +90,10 @@ class SourceEvidence:
     trust_tier: int | None = None
     can_support_authoritative_claims: bool = True
     display_name: str | None = None
+    grounding_text: str | None = None
+    preview_excerpt: str | None = None
+    content_scope: str | None = None
+    content_truncated: bool = False
 
     def to_message_citation(self) -> dict:
         """Convert evidence into the persisted message-citation schema.
@@ -93,7 +106,7 @@ class SourceEvidence:
             "source_type": self.kind,
             "title": self.title,
             "citation_label": self.citation_label,
-            "excerpt": self.excerpt,
+            "excerpt": self.preview_excerpt or self.excerpt,
             "page": self.page,
             "article_number": self.article_number,
             "law_number": self.law_number,
@@ -111,6 +124,8 @@ class SourceEvidence:
             "trust_tier": self.trust_tier,
             "can_support_authoritative_claims": self.can_support_authoritative_claims,
             "display_name": self.display_name,
+            "content_scope": self.content_scope,
+            "content_truncated": self.content_truncated,
         }
 
 
@@ -132,6 +147,158 @@ def _query_terms(query: str) -> list[str]:
     """Return normalized query terms used for lightweight lexical scoring."""
     cleaned = re.sub(r"[^\w\u0600-\u06FF]+", " ", query.lower())
     return [term for term in cleaned.split() if len(term) > 2]
+
+
+def _normalize_extracted_text(text: str) -> str:
+    """Normalize extracted source text while preserving coarse line breaks."""
+    text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    normalized_lines = [INLINE_WHITESPACE_RE.sub(" ", line).strip() for line in text.split("\n")]
+    compacted_lines: list[str] = []
+    previous_blank = False
+    for line in normalized_lines:
+        if not line:
+            if compacted_lines and not previous_blank:
+                compacted_lines.append("")
+            previous_blank = True
+            continue
+        compacted_lines.append(line)
+        previous_blank = False
+    return "\n".join(compacted_lines).strip()
+
+
+def _build_web_hit_terms(query_terms: list[str], filters: dict[str, str | None]) -> list[str]:
+    """Return normalized search terms used to locate relevant spans in a page."""
+    values: list[str] = list(query_terms)
+    values.extend(str(value).strip() for value in filters.values() if value)
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for value in sorted(values, key=len, reverse=True):
+        normalized = value.strip().lower()
+        if len(normalized) < 2 or normalized in seen:
+            continue
+        seen.add(normalized)
+        ordered.append(normalized)
+    return ordered
+
+
+def _find_text_ranges(
+    text: str,
+    terms: list[str],
+    context_chars: int,
+    max_matches: int = 12,
+) -> list[tuple[int, int]]:
+    """Return query-hit ranges inside one text body."""
+    if not text or not terms:
+        return []
+    lowered = text.lower()
+    ranges: list[tuple[int, int]] = []
+    for term in terms:
+        search_from = 0
+        while search_from < len(lowered) and len(ranges) < max_matches:
+            hit_index = lowered.find(term, search_from)
+            if hit_index < 0:
+                break
+            start = max(0, hit_index - context_chars)
+            end = min(len(text), hit_index + len(term) + context_chars)
+            ranges.append((start, end))
+            search_from = hit_index + len(term)
+        if len(ranges) >= max_matches:
+            break
+    return ranges
+
+
+def _merge_ranges(ranges: list[tuple[int, int]], gap_tolerance: int = 80) -> list[tuple[int, int]]:
+    """Merge overlapping or near-adjacent character ranges."""
+    if not ranges:
+        return []
+    ordered = sorted(ranges)
+    merged: list[list[int]] = [[ordered[0][0], ordered[0][1]]]
+    for start, end in ordered[1:]:
+        current = merged[-1]
+        if start <= current[1] + gap_tolerance:
+            current[1] = max(current[1], end)
+            continue
+        merged.append([start, end])
+    return [(start, end) for start, end in merged]
+
+
+def _build_preview_excerpt(
+    text: str,
+    query_terms: list[str],
+    filters: dict[str, str | None],
+    max_chars: int,
+) -> str:
+    """Build a short query-aware preview for one source."""
+    normalized = _normalize_extracted_text(text)
+    if not normalized:
+        return ""
+    preview_budget = max(int(max_chars), 200)
+    hit_ranges = _find_text_ranges(
+        normalized,
+        _build_web_hit_terms(query_terms, filters),
+        max(120, preview_budget // 2),
+        max_matches=1,
+    )
+    if hit_ranges:
+        start, end = hit_ranges[0]
+        excerpt = normalized[start:end]
+    else:
+        excerpt = normalized[:preview_budget]
+    excerpt = WHITESPACE_RE.sub(" ", excerpt).strip()
+    return excerpt[:preview_budget].strip()
+
+
+def _compact_full_page_text(
+    text: str,
+    query_terms: list[str],
+    filters: dict[str, str | None],
+    budget: int,
+    hit_context_chars: int,
+) -> str:
+    """Compact a full page into a deterministic query-aware grounding body."""
+    normalized = _normalize_extracted_text(text)
+    if not normalized:
+        return ""
+    max_chars = max(int(budget), 500)
+    if len(normalized) <= max_chars:
+        return normalized
+
+    separator = "\n...\n"
+    hit_ranges = _merge_ranges(
+        _find_text_ranges(
+            normalized,
+            _build_web_hit_terms(query_terms, filters),
+            max(int(hit_context_chars), 120),
+        )
+    )
+    selected_ranges: list[tuple[int, int]] = []
+    remaining_budget = max_chars
+
+    for start, end in hit_ranges:
+        allowance = remaining_budget - (len(separator) if selected_ranges else 0)
+        if allowance <= 0:
+            break
+        span_length = end - start
+        if span_length > allowance:
+            end = start + allowance
+        selected_ranges.append((start, end))
+        remaining_budget -= (end - start) + (len(separator) if len(selected_ranges) > 1 else 0)
+
+    optional_ranges: list[tuple[int, int]] = []
+    if remaining_budget > 0:
+        head_allowance = min(1500, max(remaining_budget // 2, 0))
+        tail_allowance = min(1000, max(remaining_budget - head_allowance, 0))
+        if head_allowance > 0:
+            optional_ranges.append((0, min(head_allowance, len(normalized))))
+        if tail_allowance > 0 and len(normalized) > tail_allowance:
+            optional_ranges.append((max(0, len(normalized) - tail_allowance), len(normalized)))
+
+    merged_ranges = _merge_ranges(selected_ranges + optional_ranges)
+    parts = [normalized[start:end].strip() for start, end in merged_ranges if normalized[start:end].strip()]
+    compacted = separator.join(parts).strip()
+    if len(compacted) > max_chars:
+        compacted = compacted[:max_chars].rstrip()
+    return compacted or normalized[:max_chars].rstrip()
 
 
 def _semantic_similarity(distance: float | None) -> float:
@@ -236,6 +403,8 @@ def retrieve_local_sources(
             title=document.title,
             citation_label=" - ".join(label_bits),
             excerpt=chunk.text[:700].strip(),
+            grounding_text=chunk.text.strip(),
+            preview_excerpt=chunk.text[:700].strip(),
             page=chunk.page,
             article_number=chunk.article_number,
             law_number=chunk.law_number,
@@ -304,9 +473,31 @@ def _is_authoritative_query(query: str) -> bool:
 
 def _score_passage(query_terms: list[str], passage: str) -> float:
     """Compute a simple lexical relevance score for a candidate passage."""
-    text = passage.lower()
+    text = (passage or "").lower()
     matches = sum(1 for term in query_terms if term in text)
     return matches / max(len(query_terms), 1)
+
+
+def _source_analysis_text(source: SourceEvidence) -> str:
+    """Return the text body that should drive web-source analysis."""
+    return str(source.grounding_text or source.excerpt or "")
+
+
+def _score_web_source(
+    query: str,
+    query_terms: list[str],
+    title: str,
+    url: str,
+    text: str,
+) -> float:
+    """Compute a whole-page relevance score for a web source."""
+    title_score = _score_passage(query_terms, title)
+    url_score = _score_passage(query_terms, url)
+    body_score = _score_passage(query_terms, text)
+    exact_query = query.strip()
+    exact_query_boost = 0.75 if exact_query and exact_query in text else 0.0
+    title_exact_boost = 0.25 if exact_query and exact_query in title else 0.0
+    return (body_score * 2.0) + (title_score * 1.25) + (url_score * 0.35) + exact_query_boost + title_exact_boost
 
 
 def _is_responsive_web_evidence(
@@ -324,16 +515,16 @@ def _is_responsive_web_evidence(
     """
     if (source.score or 0.0) >= 0.2:
         return True
-    excerpt = str(source.excerpt or "")
+    grounding_text = _source_analysis_text(source)
     for value in (
         filters.get("law_number"),
         filters.get("law_year"),
         filters.get("article_number"),
         filters.get("court"),
     ):
-        if value and value in excerpt:
+        if value and value in grounding_text:
             return True
-    return (source.score or 0.0) > 0.0 and len(excerpt.strip()) >= 120
+    return (source.score or 0.0) > 0.0 and len(grounding_text.strip()) >= 120
 
 
 def _rank_web_sources(evidence: list[SourceEvidence]) -> list[SourceEvidence]:
@@ -353,6 +544,62 @@ def _rank_web_sources(evidence: list[SourceEvidence]) -> list[SourceEvidence]:
             item.title,
         ),
     )
+
+
+def _finalize_web_grounding(
+    evidence: list[SourceEvidence],
+    query_terms: list[str],
+    filters: dict[str, str | None],
+    app_settings: Settings,
+) -> list[SourceEvidence]:
+    """Apply whole-page grounding budgets to the selected web sources."""
+    if not evidence:
+        return []
+
+    total_budget = int(app_settings.web_grounding_max_total_chars)
+    min_budget_per_source = min(1500, int(app_settings.web_grounding_max_chars_per_source))
+    total_web_sources = sum(1 for item in evidence if item.kind == "web")
+    seen_web_sources = 0
+
+    for source in evidence:
+        if source.kind != "web":
+            continue
+        seen_web_sources += 1
+        full_text = _normalize_extracted_text(source.grounding_text or source.excerpt or "")
+        source.preview_excerpt = source.preview_excerpt or source.excerpt
+        source.excerpt = source.preview_excerpt or source.excerpt
+        if not full_text:
+            source.grounding_text = source.excerpt
+            source.content_scope = "compacted_full_page"
+            source.content_truncated = False
+            continue
+
+        remaining_web_sources = total_web_sources - seen_web_sources
+        reserved_tail_budget = remaining_web_sources * min_budget_per_source
+        available_budget = max(total_budget - reserved_tail_budget, min_budget_per_source)
+        per_source_budget = min(int(app_settings.web_grounding_max_chars_per_source), available_budget)
+        if total_budget > 0:
+            per_source_budget = min(per_source_budget, total_budget)
+        per_source_budget = max(per_source_budget, 500)
+
+        if len(full_text) <= per_source_budget:
+            source.grounding_text = full_text
+            source.content_scope = "full_page"
+            source.content_truncated = False
+        else:
+            source.grounding_text = _compact_full_page_text(
+                full_text,
+                query_terms,
+                filters,
+                per_source_budget,
+                int(app_settings.web_hit_context_chars),
+            )
+            source.content_scope = "compacted_full_page"
+            source.content_truncated = True
+
+        total_budget = max(total_budget - len(source.grounding_text or ""), 0)
+
+    return evidence
 
 
 def _select_web_evidence(
@@ -444,7 +691,9 @@ async def _fetch_url_text(
         soup = BeautifulSoup(payload, "html.parser")
         for tag in soup(["script", "style", "noscript"]):
             tag.decompose()
-        text = WHITESPACE_RE.sub(" ", soup.get_text("\n")).strip()
+        text = _normalize_extracted_text(soup.get_text("\n"))
+
+    text = _normalize_extracted_text(text)
 
     if not text:
         raise HTTPException(status_code=502, detail=f"Unable to extract content from {url}")
@@ -481,7 +730,7 @@ async def retrieve_web_sources(
     legal_branch: str | None = None,
     app_settings: Settings | None = None,
 ) -> list[SourceEvidence]:
-    """Search official web sources and return the best supporting passages.
+    """Search official web sources and return the best supporting pages.
 
     Args:
         db: Request-scoped database session.
@@ -491,7 +740,7 @@ async def retrieve_web_sources(
         app_settings: Optional settings override used mainly in tests.
 
     Returns:
-        list[SourceEvidence]: Best web-derived evidence passages.
+        list[SourceEvidence]: Best web-derived evidence pages.
     """
     config = app_settings or settings
     manager = SearchManager(config)
@@ -512,24 +761,27 @@ async def retrieve_web_sources(
             )
         except Exception:
             continue
-        passages = [part.strip() for part in re.split(r"\n{2,}", text) if len(part.strip()) > 80]
-        if not passages:
-            passages = [text[:1500]]
-        scored = sorted(
-            ((passage, _score_passage(query_terms, passage)) for passage in passages),
-            key=lambda item: item[1],
-            reverse=True,
-        )
-        best_passage, score = scored[0]
+        full_text = _normalize_extracted_text(text)
+        if not full_text:
+            continue
         source_entry = manager.get_source_entry(result.url)
         title = resolved_title or result.title or result.url
         citation_label = source_entry.display_name if source_entry else title
+        preview_excerpt = _build_preview_excerpt(
+            full_text,
+            query_terms,
+            filters,
+            int(config.web_preview_excerpt_chars),
+        )
+        score = _score_web_source(query, query_terms, title, result.url, full_text)
         evidence.append(
             SourceEvidence(
                 kind="web",
                 title=title,
                 citation_label=citation_label,
-                excerpt=best_passage[:900].strip(),
+                excerpt=preview_excerpt,
+                grounding_text=full_text,
+                preview_excerpt=preview_excerpt,
                 url=result.url,
                 score=score,
                 legal_branch=normalized_branch if normalized_branch != "all" else "general",
@@ -540,6 +792,9 @@ async def retrieve_web_sources(
                     source_entry.can_support_authoritative_claims if source_entry else False
                 ),
                 display_name=source_entry.display_name if source_entry else title,
+                content_scope="full_page",
+                content_truncated=False,
             )
         )
-    return _select_web_evidence(evidence, query, filters, config.web_top_k)
+    selected = _select_web_evidence(evidence, query, filters, config.web_top_k)
+    return _finalize_web_grounding(selected, query_terms, filters, config)

@@ -9,6 +9,7 @@ from app.schemas import ChatStreamRequest
 from app.services.chat_service import (
     chunk_answer_for_stream,
     encode_sse,
+    _public_citation_payloads,
     persist_chat_turn,
     prepare_answer,
 )
@@ -48,6 +49,7 @@ async def stream_chat(
                 body=body,
                 provider_manager=provider_manager,
             )
+            public_citations = _public_citation_payloads(citations)
             _, answer_record = persist_chat_turn(
                 db=db,
                 conversation=conversation,
@@ -66,10 +68,10 @@ async def stream_chat(
                 {
                     "conversation_id": conversation.id,
                     "message_id": answer_record.id,
-                    "sources": citations,
+                    "sources": public_citations,
                     "retrieval_summary": {
-                        "documents_used": sum(1 for item in citations if item["kind"] == "document"),
-                        "web_used": sum(1 for item in citations if item["kind"] == "web"),
+                        "documents_used": sum(1 for item in public_citations if item["kind"] == "document"),
+                        "web_used": sum(1 for item in public_citations if item["kind"] == "web"),
                     },
                     "provider_used": provider_used,
                     "model_key_used": model_key,

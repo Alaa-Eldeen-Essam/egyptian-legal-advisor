@@ -98,6 +98,7 @@ NEGATIVE_CONFLICT_CUES = tuple(
         "الغاء",
     )
 )
+INTERNAL_CITATION_FIELDS = {"grounding_text", "preview_excerpt"}
 
 
 def _conversation_title_from_message(message: str) -> str:
@@ -152,9 +153,70 @@ def _serialize_source(source: SourceEvidence, index: int) -> dict:
         dict: Citation payload stored on the assistant message.
     """
     payload = source.to_message_citation()
+    if source.grounding_text:
+        payload["grounding_text"] = source.grounding_text
+    if source.preview_excerpt:
+        payload["preview_excerpt"] = source.preview_excerpt
     payload["index"] = index
     payload["citation_marker"] = f"[{index}]"
     return payload
+
+
+def _citation_analysis_text(citation: dict) -> str:
+    """Return the internal evidence body used for prompts and conflict checks.
+
+    Args:
+        citation: Serialized citation payload.
+
+    Returns:
+        str: Full grounding text when available, otherwise the display excerpt.
+    """
+    return str(citation.get("grounding_text") or citation.get("excerpt") or "").strip()
+
+
+def _citation_display_excerpt(citation: dict, max_chars: int = 320) -> str:
+    """Return a compact preview snippet suitable for rendered answer text.
+
+    Args:
+        citation: Serialized citation payload.
+        max_chars: Maximum number of characters to keep in the preview.
+
+    Returns:
+        str: One-line preview snippet for UI and fallback rendering.
+    """
+    excerpt = str(citation.get("excerpt") or citation.get("preview_excerpt") or "").strip()
+    if not excerpt:
+        excerpt = _citation_analysis_text(citation)
+    excerpt = excerpt.replace("\n", " ").strip()
+    return excerpt[:max_chars].strip()
+
+
+def _public_citation_payload(citation: dict) -> dict:
+    """Strip internal-only grounding fields before persistence or API output.
+
+    Args:
+        citation: Internal citation payload used during answer generation.
+
+    Returns:
+        dict: Citation payload safe to store on messages and return to clients.
+    """
+    return {
+        key: value
+        for key, value in citation.items()
+        if key not in INTERNAL_CITATION_FIELDS
+    }
+
+
+def _public_citation_payloads(citations: list[dict]) -> list[dict]:
+    """Return citation payloads safe for persistence and client responses.
+
+    Args:
+        citations: Internal citations used during answer generation.
+
+    Returns:
+        list[dict]: Sanitized citations with internal grounding fields removed.
+    """
+    return [_public_citation_payload(citation) for citation in citations]
 
 
 def _citation_reference_key(citation: dict) -> tuple[str, str] | None:
@@ -257,7 +319,7 @@ def _detect_authority_conflicts(citations: list[dict]) -> list[dict]:
                 if str(citation.get("decision_date") or "").strip()
             }
         )
-        polarities = {_excerpt_polarity(str(citation.get("excerpt") or "")) for citation in group_citations}
+        polarities = {_excerpt_polarity(_citation_analysis_text(citation)) for citation in group_citations}
 
         reasons: list[str] = []
         if len(years) > 1:
@@ -332,8 +394,7 @@ def _build_conflict_response(query: str, legal_branch: str, conflicts: list[dict
             f"- تم رصد تعارض مباشر في {conflict['label']} بسبب {reason_text}، وهو ما يستلزم عرض التعارض بدل الجزم بقاعدة واحدة {markers}."
         )
         for citation in conflict["citations"]:
-            excerpt = str(citation.get("excerpt") or "").strip().replace("\n", " ")
-            excerpt = excerpt[:260].strip()
+            excerpt = _citation_display_excerpt(citation, max_chars=260)
             basis_lines.append(
                 f"- {citation['citation_marker']} {citation.get('citation_label') or citation.get('title') or 'مصدر'}: {excerpt}"
             )
@@ -413,8 +474,7 @@ def _build_signal_conflict_response(
             citation = citation_by_marker.get(marker)
             if citation is None:
                 continue
-            excerpt = str(citation.get("excerpt") or "").strip().replace("\n", " ")
-            excerpt = excerpt[:260].strip()
+            excerpt = _citation_display_excerpt(citation, max_chars=260)
             basis_lines.append(
                 f"- {marker} {citation.get('citation_label') or citation.get('title') or 'مصدر'}: {excerpt}"
             )
@@ -606,7 +666,7 @@ def _normalized_conflict_text(citation: dict) -> str:
             [
                 str(citation.get("title") or ""),
                 str(citation.get("citation_label") or ""),
-                str(citation.get("excerpt") or ""),
+                _citation_analysis_text(citation),
             ]
         )
     )
@@ -703,6 +763,22 @@ def _citation_support_label(citation: dict) -> str:
             return "مرجع دولي تكميلي"
         return "مرجع تكميلي غير رسمي"
     return "مصدر ويب يمكن الاستناد إليه"
+def _citation_scope_label(citation: dict) -> str | None:
+    """Return a human-readable label describing how a web page was grounded.
+
+    Args:
+        citation: Serialized citation payload.
+
+    Returns:
+        str | None: Arabic label for the grounding scope, when applicable.
+    """
+    if citation.get("kind") != "web":
+        return None
+    if citation.get("content_scope") == "compacted_full_page":
+        return "تم ضغط الصفحة الطويلة للاستدلال"
+    if citation.get("content_scope") == "full_page":
+        return "تمت قراءة الصفحة كاملة"
+    return None
 
 
 def _has_authoritative_support(citations: list[dict]) -> bool:
@@ -743,6 +819,9 @@ def _build_sources_block(sources: list[dict]) -> str:
             if source.get("trust_tier") is not None:
                 lines.append(f"مستوى الثقة: Tier {source['trust_tier']}")
             lines.append(f"طبيعة الاستناد: {source_support_label}")
+            scope_label = _citation_scope_label(source)
+            if scope_label:
+                lines.append(f"نطاق القراءة: {scope_label}")
         if source.get("legal_branch"):
             lines.append(f"الفرع القانوني: {legal_branch_label(source['legal_branch'])}")
         if source.get("article_number"):
@@ -758,7 +837,7 @@ def _build_sources_block(sources: list[dict]) -> str:
             lines.append(f"الصفحة: {source['page']}")
         if source.get("url"):
             lines.append(f"الرابط: {source['url']}")
-        lines.append(f"النص الداعم: {str(source.get('excerpt') or '').strip()}")
+        lines.append(f"النص الداعم: {_citation_analysis_text(source)}")
         lines.append("")
     return "\n".join(lines).strip()
 
@@ -1798,8 +1877,7 @@ def _build_grounded_fallback_response(
 
     for citation in top_citations:
         marker = citation["citation_marker"]
-        excerpt = str(citation.get("excerpt") or "").strip().replace("\n", " ")
-        excerpt = excerpt[:320].strip()
+        excerpt = _citation_display_excerpt(citation, max_chars=320)
         label_parts = [citation.get("citation_label") or citation.get("title") or marker]
         if citation.get("article_number"):
             label_parts.append(f"مادة {citation['article_number']}")
@@ -2077,6 +2155,7 @@ def persist_chat_turn(
     Returns:
         tuple[Message, Message]: Persisted user and assistant message rows.
     """
+    public_citations = _public_citation_payloads(citations)
     user_record = Message(
         conversation_id=conversation.id,
         role="user",
@@ -2093,7 +2172,7 @@ def persist_chat_turn(
         provider=provider_used,
         model_key=model_key,
         retrieval_mode=retrieval_mode,
-        citations_json=citations,
+        citations_json=public_citations,
     )
     if conversation.title == "محادثة جديدة" and user_message:
         conversation.title = _conversation_title_from_message(user_message)

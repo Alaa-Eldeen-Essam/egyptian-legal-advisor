@@ -43,6 +43,8 @@ export interface SourceItem {
   excerpt?: string;
   score?: number;
   legal_branch?: LegalBranchChoice;
+  content_scope?: 'full_page' | 'compacted_full_page';
+  content_truncated?: boolean;
 }
 
 export interface DocumentSummary {

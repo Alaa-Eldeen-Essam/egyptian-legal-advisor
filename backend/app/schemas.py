@@ -77,6 +77,9 @@ class SourceItem(BaseModel):
         can_support_authoritative_claims: Whether the source can substantively
             support legal conclusions.
         display_name: Curated source display name when available.
+        content_scope: Whether a web citation used the full page or a
+            deterministic compaction of that page.
+        content_truncated: Whether the web grounding body had to be compacted.
     """
 
     kind: Literal["document", "web"]
@@ -98,6 +101,8 @@ class SourceItem(BaseModel):
     trust_tier: int | None = None
     can_support_authoritative_claims: bool | None = None
     display_name: str | None = None
+    content_scope: Literal["full_page", "compacted_full_page"] | None = None
+    content_truncated: bool | None = None
 
 
 class ConversationSummary(BaseModel):

@@ -64,6 +64,10 @@ class Settings(BaseSettings):
     local_top_k: int = 6
     web_top_k: int = 3
     legal_web_allowed_domains: str = Field(default=DEFAULT_LEGAL_WEB_ALLOWED_DOMAINS)
+    web_grounding_max_chars_per_source: int = 12000
+    web_grounding_max_total_chars: int = 30000
+    web_preview_excerpt_chars: int = 900
+    web_hit_context_chars: int = 500
     vision_native_text_threshold: int = 120
     vision_max_pages: int = 20
     chunk_size: int = 1200

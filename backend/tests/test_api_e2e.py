@@ -242,6 +242,8 @@ def test_upload_override_and_stream_chat_returns_structured_answer_and_sources(
     assert done_event["sources"]
     assert done_event["sources"][0]["kind"] == "document"
     assert done_event["sources"][0]["legal_branch"] == "civil"
+    assert "grounding_text" not in done_event["sources"][0]
+    assert "preview_excerpt" not in done_event["sources"][0]
 
 
 def test_stream_chat_returns_rule_based_conflict_response_without_generation(

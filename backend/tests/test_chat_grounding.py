@@ -1,5 +1,6 @@
 from app.services.chat_service import (
     _attempt_structured_generation,
+    _build_sources_block,
     _build_conflict_response,
     _build_grounded_fallback_response,
     _build_insufficient_evidence_answer,
@@ -42,6 +43,30 @@ def test_validate_grounded_answer_accepts_cited_structured_response() -> None:
     is_valid, reasons = _validate_grounded_answer(answer, citations, "family")
     assert is_valid is True
     assert reasons == []
+
+
+def test_build_sources_block_uses_internal_grounding_text_for_prompt_context() -> None:
+    """Include the full grounding body in prompts, not only the preview excerpt."""
+    citations = [
+        {
+            "index": 1,
+            "kind": "web",
+            "citation_marker": "[1]",
+            "citation_label": "مرجع رسمي",
+            "title": "مرجع رسمي",
+            "excerpt": "معاينة قصيرة لا تكفي وحدها.",
+            "grounding_text": "مقدمة عامة.\n\nوفي نهاية الصفحة يثبت النص أن الحضانة للأم أولاً ما لم يوجد مانع قانوني.",
+            "legal_branch": "family",
+            "trust_tier": 1,
+            "can_support_authoritative_claims": True,
+            "content_scope": "full_page",
+        }
+    ]
+
+    block = _build_sources_block(citations)
+
+    assert "وفي نهاية الصفحة يثبت النص" in block
+    assert "معاينة قصيرة لا تكفي وحدها." not in block
 
 
 def test_validate_grounded_answer_rejects_missing_citations() -> None:
@@ -324,6 +349,37 @@ def test_detect_authority_conflicts_flags_opposite_excerpts_for_same_article() -
 
     assert len(conflicts) == 1
     assert conflicts[0]["markers"] == ["[1]", "[2]"]
+    assert "excerpt_polarity_conflict" in conflicts[0]["reasons"]
+
+
+def test_detect_authority_conflicts_uses_grounding_text_beyond_preview_excerpt() -> None:
+    """Read the full internal grounding body when preview excerpts are neutral."""
+    citations = [
+        {
+            "index": 1,
+            "citation_marker": "[1]",
+            "citation_label": "القانون رقم 1 لسنة 2000 - مادة 20",
+            "law_number": "1",
+            "law_year": "2000",
+            "article_number": "20",
+            "excerpt": "معاينة عامة.",
+            "grounding_text": "مقدمة.\n\nيجوز للأب طلب الحضانة في هذه الحالة.",
+        },
+        {
+            "index": 2,
+            "citation_marker": "[2]",
+            "citation_label": "القانون رقم 1 لسنة 2000 - مادة 20",
+            "law_number": "1",
+            "law_year": "2000",
+            "article_number": "20",
+            "excerpt": "معاينة عامة.",
+            "grounding_text": "مقدمة.\n\nلا يجوز للأب طلب الحضانة في هذه الحالة.",
+        },
+    ]
+
+    conflicts = _detect_authority_conflicts(citations)
+
+    assert len(conflicts) == 1
     assert "excerpt_polarity_conflict" in conflicts[0]["reasons"]
 
 

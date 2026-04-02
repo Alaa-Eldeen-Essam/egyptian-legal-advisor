@@ -56,6 +56,14 @@ const retrievalModeHint = (mode: RetrievalMode) => {
 
 const SourceCard = ({ source }: { source: SourceItem }) => {
   const label = source.source_type === 'web' ? 'ويب' : 'مستند';
+  const scopeLabel =
+    source.source_type === 'web'
+      ? source.content_scope === 'compacted_full_page'
+        ? 'تم ضغط الصفحة الطويلة للاستدلال'
+        : source.content_scope === 'full_page'
+        ? 'تمت قراءة الصفحة كاملة'
+        : null
+      : null;
   return (
     <div className="source-item">
       <div className="stack" style={{ gap: 6 }}>
@@ -70,12 +78,13 @@ const SourceCard = ({ source }: { source: SourceItem }) => {
           {source.decision_date ? ` • ${source.decision_date}` : ''}
           {source.page ? ` • صفحة ${source.page}` : ''}
         </span>
+        {scopeLabel ? <span className="muted">{scopeLabel}</span> : null}
         {source.source_url ? (
           <a href={source.source_url} target="_blank" rel="noreferrer">
             فتح المصدر
           </a>
         ) : null}
-        {source.excerpt ? <span>{source.excerpt}</span> : null}
+        {source.excerpt ? <span>{`معاينة من الصفحة: ${source.excerpt}`}</span> : null}
       </div>
     </div>
   );
