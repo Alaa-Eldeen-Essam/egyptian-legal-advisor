@@ -9,6 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
+from app.core.config import DEFAULT_LEGAL_WEB_ALLOWED_DOMAINS
 from app.services.search_providers.base import SearchResult
 
 
@@ -36,6 +37,22 @@ def _normalize_domains(values: Any) -> list[str]:
 def _host_matches(domain: str, allowed_domain: str) -> bool:
     """Return whether a result host matches an allowlisted domain or subdomain."""
     return domain == allowed_domain or domain.endswith(f".{allowed_domain}")
+
+
+def _matching_allowed_domain(domain: str, allowed_domains: list[str]) -> str | None:
+    """Return the matching allowlisted domain for a host when one exists.
+
+    Args:
+        domain: Host extracted from a search result URL.
+        allowed_domains: Ordered allowlisted hostnames.
+
+    Returns:
+        str | None: Matching allowlisted hostname, if any.
+    """
+    for allowed_domain in allowed_domains:
+        if _host_matches(domain, allowed_domain):
+            return allowed_domain
+    return None
 
 
 def _strip_html(value: str) -> str:
@@ -113,22 +130,7 @@ class SearchManager:
         self.allowed_domains = _normalize_domains(
             getattr(settings, "allowed_domains", None)
             or getattr(settings, "legal_web_allowed_domains", None)
-        ) or [
-            "register.cc.gov.eg",
-            "cc.gov.eg",
-            "sccourt.gov.eg",
-            "emj-eg.com",
-            "presidency.eg",
-            "cabinet.gov.eg",
-            "moj.gov.eg",
-            "aljaridaofficial.gov.eg",
-            "fra.gov.eg",
-            "cbe.org.eg",
-            "eta.gov.eg",
-            "gafi.gov.eg",
-            "ntra.gov.eg",
-            "edaegypt.gov.eg",
-        ]
+        ) or list(DEFAULT_LEGAL_WEB_ALLOWED_DOMAINS)
         self.backend_order = _parse_backend_order(getattr(settings, "search_backends", None))
         self.search_timeout_seconds = float(getattr(settings, "search_timeout_seconds", 20.0))
         self.search_max_results = int(getattr(settings, "search_max_results", 5))
@@ -171,7 +173,29 @@ class SearchManager:
                 continue
             seen_urls.add(url)
             filtered.append(result)
-        return filtered
+        ranked = sorted(
+            enumerate(filtered),
+            key=lambda item: (
+                self._domain_priority(item[1].url or ""),
+                item[0],
+            ),
+        )
+        return [item for _, item in ranked]
+
+    def _domain_priority(self, url: str) -> int:
+        """Return the allowlist priority for a result URL.
+
+        Args:
+            url: Result URL whose hostname should be ranked.
+
+        Returns:
+            int: Lower values indicate higher priority.
+        """
+        domain = urlparse(url).netloc.lower()
+        matched_domain = _matching_allowed_domain(domain, self.allowed_domains)
+        if matched_domain is None:
+            return len(self.allowed_domains)
+        return self.allowed_domains.index(matched_domain)
 
     def _search_serper(self, query: str) -> list[SearchResult]:
         """Search via Serper when an API key is configured.

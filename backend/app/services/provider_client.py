@@ -735,7 +735,7 @@ class ProviderManager:
         """Normalize a requested provider name and resolve `auto`."""
         provider = (requested_provider or "").strip().lower()
         if not provider or provider == "auto":
-            provider = (getattr(self.settings, "default_provider", "mistral") or "mistral").strip().lower()
+            provider = (getattr(self.settings, "default_provider", "gemini") or "gemini").strip().lower()
         if provider not in self._supported_generation_names():
             raise SupportedProviderError(
                 f"Unsupported provider '{requested_provider}'. Supported providers: {', '.join(self._supported_generation_names())}."
@@ -820,10 +820,10 @@ class ProviderManager:
         """
         provider = (
             getattr(self.settings, "default_embedding_provider", None)
-            or getattr(self.settings, "default_provider", "mistral")
+            or getattr(self.settings, "default_provider", "gemini")
         ).strip().lower()
         if provider not in self._supported_generation_names():
-            provider = "mistral"
+            provider = "gemini"
         return provider, self._client_for(provider)
 
     def _vision_provider_candidates(self) -> list[str]:
@@ -831,8 +831,8 @@ class ProviderManager:
         raw_candidates = [
             getattr(self.settings, "default_vision_provider", None),
             getattr(self.settings, "default_provider", None),
-            "mistral",
             "gemini",
+            "mistral",
             "openai_compatible",
         ]
         seen: set[str] = set()
@@ -857,5 +857,5 @@ class ProviderManager:
             client = self._client_for(provider)
             if client.supports_vision():
                 return provider, client
-        fallback = "mistral"
+        fallback = "gemini"
         return fallback, self._client_for(fallback)

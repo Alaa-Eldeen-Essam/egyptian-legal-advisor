@@ -7,6 +7,23 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 REPO_ROOT = BACKEND_DIR.parent
+DEFAULT_LEGAL_WEB_ALLOWED_DOMAINS = (
+    "egypt.gov.eg",
+    "emj-eg.com",
+    "esc.gov.eg",
+    "hccourt.gov.eg",
+    "lawegypt.net",
+    "manshurat.org",
+    "lawerlaws.com",
+    "sajplus.com",
+    "qanony.app",
+    "moohamy.com",
+    "estisharti.com",
+    "guides.loc.gov",
+    "egyptjustice.com",
+    "egyptlaws.com",
+    "nyulawglobal.org",
+)
 
 
 class Settings(BaseSettings):
@@ -23,9 +40,9 @@ class Settings(BaseSettings):
     max_upload_mb: int = 25
     embedding_dim: int = 1024
 
-    default_provider: str = "mistral"
-    default_embedding_provider: str = "mistral"
-    default_vision_provider: str = "mistral"
+    default_provider: str = "gemini"
+    default_embedding_provider: str = "gemini"
+    default_vision_provider: str = "gemini"
     default_retrieval_mode: str = "hybrid"
     default_chat_model: str | None = None
     default_embedding_model: str | None = None
@@ -59,11 +76,7 @@ class Settings(BaseSettings):
     local_top_k: int = 6
     web_top_k: int = 3
     legal_web_allowed_domains: str = Field(
-        default=(
-            "register.cc.gov.eg,cc.gov.eg,sccourt.gov.eg,emj-eg.com,presidency.eg,"
-            "cabinet.gov.eg,moj.gov.eg,aljaridaofficial.gov.eg,fra.gov.eg,"
-            "cbe.org.eg,eta.gov.eg,gafi.gov.eg,ntra.gov.eg,edaegypt.gov.eg"
-        )
+        default=",".join(DEFAULT_LEGAL_WEB_ALLOWED_DOMAINS)
     )
     vision_native_text_threshold: int = 120
     vision_max_pages: int = 20
