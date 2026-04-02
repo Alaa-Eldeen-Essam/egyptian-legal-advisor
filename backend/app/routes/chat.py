@@ -12,7 +12,7 @@ from app.services.chat_service import (
     persist_chat_turn,
     prepare_answer,
 )
-from app.services.provider_client import ProviderManager
+from app.services.provider_client import ProviderManager, SupportedProviderError, describe_provider_error
 from app.core.config import get_settings
 
 
@@ -75,6 +75,8 @@ async def stream_chat(
                     "model_key_used": model_key,
                 },
             )
+        except SupportedProviderError as exc:  # pragma: no cover - streamed failure path
+            yield encode_sse("error", {"detail": describe_provider_error(exc)})
         except Exception as exc:  # pragma: no cover - streamed failure path
             yield encode_sse("error", {"detail": str(exc)})
 

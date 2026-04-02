@@ -1840,6 +1840,32 @@ def _can_retry_from_scaffold(reasons: list[str]) -> bool:
     return not any(reason.startswith("branch_mismatch") for reason in reasons)
 
 
+def _resolved_generation_provider_name(selected_provider_name: str, selected_provider: object) -> str:
+    """Return the provider label that actually handled generation.
+
+    Args:
+        selected_provider_name: Initially selected provider name.
+        selected_provider: Provider instance or fallback wrapper.
+
+    Returns:
+        str: Active provider name after any fallback behavior.
+    """
+    return str(getattr(selected_provider, "active_provider_name", selected_provider_name))
+
+
+def _resolved_generation_model_key(selected_provider: object, requested_model_key: str | None) -> str | None:
+    """Return the concrete model key used after any provider fallback.
+
+    Args:
+        selected_provider: Provider instance or fallback wrapper.
+        requested_model_key: Requested model override from the chat request.
+
+    Returns:
+        str | None: Actual model key used for the winning provider.
+    """
+    return getattr(selected_provider, "active_model_key", requested_model_key)
+
+
 async def prepare_answer(
     db: Session,
     body: ChatStreamRequest,
@@ -1928,7 +1954,7 @@ async def prepare_answer(
             legal_branch,
         )
         if structured_valid:
-            return conversation, structured_answer, serialized_sources, selected_provider_name, body.model_key
+            return conversation, structured_answer, serialized_sources, _resolved_generation_provider_name(selected_provider_name, selected_provider), _resolved_generation_model_key(selected_provider, body.model_key)
 
         repaired_structured_answer = _repair_structured_generation(
             query=body.message,
@@ -1952,7 +1978,7 @@ async def prepare_answer(
                 legal_branch,
             )
             if repaired_structured_valid:
-                return conversation, repaired_structured_answer, serialized_sources, selected_provider_name, body.model_key
+                return conversation, repaired_structured_answer, serialized_sources, _resolved_generation_provider_name(selected_provider_name, selected_provider), _resolved_generation_model_key(selected_provider, body.model_key)
     else:
         structured_reasons = ["invalid_structured_output"]
 
@@ -2000,7 +2026,7 @@ async def prepare_answer(
         repaired_answer = _coerce_answer_to_citation_contract(repaired_answer, serialized_sources)
         repaired_valid, repaired_reasons = _validate_grounded_answer(repaired_answer, serialized_sources, legal_branch)
         if repaired_valid:
-            return conversation, repaired_answer, serialized_sources, selected_provider_name, body.model_key
+            return conversation, repaired_answer, serialized_sources, _resolved_generation_provider_name(selected_provider_name, selected_provider), _resolved_generation_model_key(selected_provider, body.model_key)
         if _can_retry_from_scaffold(repaired_reasons):
             scaffold_answer = _regenerate_answer_from_scaffold(
                 query=body.message,
@@ -2019,11 +2045,11 @@ async def prepare_answer(
                 legal_branch,
             )
             if scaffold_valid:
-                return conversation, scaffold_answer, serialized_sources, selected_provider_name, body.model_key
+                return conversation, scaffold_answer, serialized_sources, _resolved_generation_provider_name(selected_provider_name, selected_provider), _resolved_generation_model_key(selected_provider, body.model_key)
             repaired_reasons = scaffold_reasons
         answer = _build_grounded_fallback_response(body.message, serialized_sources, legal_branch, repaired_reasons)
 
-    return conversation, answer, serialized_sources, selected_provider_name, body.model_key
+    return conversation, answer, serialized_sources, _resolved_generation_provider_name(selected_provider_name, selected_provider), _resolved_generation_model_key(selected_provider, body.model_key)
 
 
 def persist_chat_turn(

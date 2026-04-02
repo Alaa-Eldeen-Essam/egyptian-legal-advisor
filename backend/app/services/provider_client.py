@@ -19,6 +19,14 @@ EMBEDDING_BATCH_LIMIT_MARKERS = (
     "input is too long",
     "too many tokens",
 )
+QUOTA_EXHAUSTION_MARKERS = (
+    "http 429",
+    "resource_exhausted",
+    "exceeded your current quota",
+    "check your plan and billing details",
+    "rate-limits",
+    "quota",
+)
 
 
 @dataclass
@@ -42,6 +50,56 @@ class VisionExtractionResult:
 
 class SupportedProviderError(ValueError):
     """Raised when a provider is unsupported or misconfigured."""
+
+
+def is_quota_exhausted_error(exc: SupportedProviderError | str) -> bool:
+    """Return whether a provider failure indicates quota or rate-limit exhaustion.
+
+    Args:
+        exc: Provider exception or message string.
+
+    Returns:
+        bool: ``True`` when the provider error looks like quota exhaustion.
+    """
+    message = str(exc).lower()
+    return any(marker in message for marker in QUOTA_EXHAUSTION_MARKERS)
+
+
+def _provider_label_from_error(exc: SupportedProviderError | str) -> str:
+    """Infer the provider label from an error message.
+
+    Args:
+        exc: Provider exception or message string.
+
+    Returns:
+        str: Best-effort provider label for user-facing messages.
+    """
+    message = str(exc).lower()
+    if "gemini" in message:
+        return "Gemini"
+    if "mistral" in message:
+        return "Mistral"
+    if "openai_compatible" in message:
+        return "OpenAI-compatible provider"
+    return "The configured provider"
+
+
+def describe_provider_error(exc: SupportedProviderError | str) -> str:
+    """Return a concise user-facing provider failure message.
+
+    Args:
+        exc: Provider exception or message string.
+
+    Returns:
+        str: Friendly error summary suitable for API responses.
+    """
+    if is_quota_exhausted_error(exc):
+        provider_label = _provider_label_from_error(exc)
+        return (
+            f"{provider_label} quota is exhausted right now. "
+            "Add billing or quota for that provider, or switch to another configured provider."
+        )
+    return str(exc)
 
 
 class _BaseProviderClient:
@@ -715,6 +773,131 @@ class _GeminiProviderClient(_BaseProviderClient):
         return bool(self.vision_model or self.chat_model)
 
 
+class _FallbackProviderClient(_BaseProviderClient):
+    """Provider wrapper that retries the next configured provider after quota exhaustion."""
+
+    def __init__(self, candidates: list[tuple[str, _BaseProviderClient]]) -> None:
+        """Store ordered provider candidates for retry-on-quota behavior.
+
+        Args:
+            candidates: Ordered provider/client pairs in preference order.
+        """
+        self.candidates = candidates
+        self.primary_provider_name = candidates[0][0]
+        self.active_provider_name = candidates[0][0]
+        self.active_model_key: str | None = None
+
+    def _iterate_candidates(self) -> Iterable[tuple[str, _BaseProviderClient]]:
+        """Yield provider candidates in retry order.
+
+        Returns:
+            Iterable[tuple[str, _BaseProviderClient]]: Ordered provider/client pairs.
+        """
+        return list(self.candidates)
+
+    def generate(
+        self,
+        messages: list[dict],
+        model_key: str | None = None,
+        temperature: float = 0.1,
+    ) -> str:
+        """Generate text and fall back after quota exhaustion.
+
+        Args:
+            messages: Provider-normalized chat messages.
+            model_key: Optional explicit model override for the primary provider.
+            temperature: Sampling temperature for text generation.
+
+        Returns:
+            str: Generated assistant text.
+        """
+        last_error: SupportedProviderError | None = None
+        for provider_name, client in self._iterate_candidates():
+            self.active_provider_name = provider_name
+            try:
+                provider_model_key = model_key if provider_name == self.primary_provider_name else None
+                self.active_model_key = provider_model_key
+                return client.generate(messages=messages, model_key=provider_model_key, temperature=temperature)
+            except SupportedProviderError as exc:
+                last_error = exc
+                if not is_quota_exhausted_error(exc):
+                    raise
+                continue
+        raise last_error or SupportedProviderError("No provider candidates were available.")
+
+    def embed(
+        self,
+        texts: list[str],
+        model_key: str | None = None,
+    ) -> list[list[float]]:
+        """Embed text and fall back after quota exhaustion.
+
+        Args:
+            texts: Input strings to embed.
+            model_key: Optional explicit model override for the primary provider.
+
+        Returns:
+            list[list[float]]: Embedding vectors in provider order.
+        """
+        last_error: SupportedProviderError | None = None
+        for provider_name, client in self._iterate_candidates():
+            self.active_provider_name = provider_name
+            try:
+                provider_model_key = model_key if provider_name == self.primary_provider_name else None
+                self.active_model_key = provider_model_key
+                return client.embed(texts=texts, model_key=provider_model_key)
+            except SupportedProviderError as exc:
+                last_error = exc
+                if not is_quota_exhausted_error(exc):
+                    raise
+                continue
+        raise last_error or SupportedProviderError("No provider candidates were available.")
+
+    def extract_text_from_images(
+        self,
+        images: list[bytes],
+        instruction: str,
+        model_key: str | None = None,
+    ) -> VisionExtractionResult:
+        """Extract text from images and fall back after quota exhaustion.
+
+        Args:
+            images: Raw image bytes to process.
+            instruction: Prompt instructing the model how to extract text.
+            model_key: Optional explicit model override for the primary provider.
+
+        Returns:
+            VisionExtractionResult: Structured extraction result.
+        """
+        last_error: SupportedProviderError | None = None
+        for provider_name, client in self._iterate_candidates():
+            if not client.supports_vision():
+                continue
+            self.active_provider_name = provider_name
+            try:
+                provider_model_key = model_key if provider_name == self.primary_provider_name else None
+                self.active_model_key = provider_model_key
+                return client.extract_text_from_images(
+                    images=images,
+                    instruction=instruction,
+                    model_key=provider_model_key,
+                )
+            except SupportedProviderError as exc:
+                last_error = exc
+                if not is_quota_exhausted_error(exc):
+                    raise
+                continue
+        raise last_error or SupportedProviderError("No vision-capable provider candidates were available.")
+
+    def supports_vision(self) -> bool:
+        """Return whether any fallback candidate supports vision inputs.
+
+        Returns:
+            bool: ``True`` when any candidate supports image inputs.
+        """
+        return any(client.supports_vision() for _, client in self.candidates)
+
+
 class ProviderManager:
     """Factory and resolver for generation, embedding, and vision providers."""
 
@@ -730,6 +913,42 @@ class ProviderManager:
     def _supported_generation_names(self) -> tuple[str, ...]:
         """Return provider names supported by the application."""
         return ("mistral", "gemini", "openai_compatible")
+
+    def _generation_provider_candidates(self, requested_provider: str | None) -> list[str]:
+        """Return ordered generation providers for the current request.
+
+        Args:
+            requested_provider: Explicit provider name or ``None``/``auto``.
+
+        Returns:
+            list[str]: Ordered provider names in retry preference order.
+        """
+        primary = self._normalized_provider_name(requested_provider)
+        if requested_provider and requested_provider.strip().lower() not in {"", "auto"}:
+            return [primary]
+        candidates = [primary]
+        for provider in self._supported_generation_names():
+            if provider != primary:
+                candidates.append(provider)
+        return candidates
+
+    def _embedding_provider_candidates(self) -> list[str]:
+        """Return ordered embedding providers in fallback order.
+
+        Returns:
+            list[str]: Ordered provider names for embeddings.
+        """
+        primary = (
+            getattr(self.settings, "default_embedding_provider", None)
+            or getattr(self.settings, "default_provider", "gemini")
+        ).strip().lower()
+        if primary not in self._supported_generation_names():
+            primary = "gemini"
+        candidates = [primary]
+        for provider in self._supported_generation_names():
+            if provider != primary:
+                candidates.append(provider)
+        return candidates
 
     def _normalized_provider_name(self, requested_provider: str | None) -> str:
         """Normalize a requested provider name and resolve `auto`."""
@@ -809,8 +1028,14 @@ class ProviderManager:
         Returns:
             tuple[str, _BaseProviderClient]: Provider name and initialized client.
         """
-        provider = self._normalized_provider_name(requested_provider)
-        return provider, self._client_for(provider)
+        candidates = self._generation_provider_candidates(requested_provider)
+        if len(candidates) == 1:
+            provider = candidates[0]
+            return provider, self._client_for(provider)
+        primary = candidates[0]
+        return primary, _FallbackProviderClient(
+            [(provider, self._client_for(provider)) for provider in candidates]
+        )
 
     def get_embedding_provider(self) -> tuple[str, _BaseProviderClient]:
         """Resolve the provider used for embedding generation.
@@ -818,13 +1043,13 @@ class ProviderManager:
         Returns:
             tuple[str, _BaseProviderClient]: Provider name and initialized client.
         """
-        provider = (
-            getattr(self.settings, "default_embedding_provider", None)
-            or getattr(self.settings, "default_provider", "gemini")
-        ).strip().lower()
-        if provider not in self._supported_generation_names():
-            provider = "gemini"
-        return provider, self._client_for(provider)
+        candidates = self._embedding_provider_candidates()
+        primary = candidates[0]
+        if len(candidates) == 1:
+            return primary, self._client_for(primary)
+        return primary, _FallbackProviderClient(
+            [(provider, self._client_for(provider)) for provider in candidates]
+        )
 
     def _vision_provider_candidates(self) -> list[str]:
         """Return vision-provider candidates in preference order."""
@@ -851,11 +1076,16 @@ class ProviderManager:
         Returns:
             tuple[str, _BaseProviderClient]: Provider name and initialized client.
         """
+        candidates: list[tuple[str, _BaseProviderClient]] = []
         for provider in self._vision_provider_candidates():
             if provider not in self._supported_generation_names():
                 continue
             client = self._client_for(provider)
             if client.supports_vision():
-                return provider, client
+                candidates.append((provider, client))
+        if candidates:
+            if len(candidates) == 1:
+                return candidates[0]
+            return candidates[0][0], _FallbackProviderClient(candidates)
         fallback = "gemini"
         return fallback, self._client_for(fallback)
