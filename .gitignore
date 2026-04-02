@@ -11,3 +11,4 @@ build/
 backend/.mypy_cache/
 backend/uploads/
 *.log
+/assets/

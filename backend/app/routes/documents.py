@@ -1,11 +1,11 @@
-from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.database import get_db
 from app.schemas import DocumentUploadResponse, LegalBranchLiteral
 from app.services.document_service import delete_document, ingest_uploads, list_documents
-from app.services.provider_client import ProviderManager
+from app.services.provider_client import ProviderManager, SupportedProviderError
 
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
@@ -42,12 +42,15 @@ def upload_documents(
         DocumentUploadResponse: Aggregate ingest summary for the uploaded files.
     """
     provider_manager = ProviderManager(get_settings())
-    return ingest_uploads(
-        db=db,
-        uploads=files,
-        provider_manager=provider_manager,
-        legal_branch_override=legal_branch,
-    )
+    try:
+        return ingest_uploads(
+            db=db,
+            uploads=files,
+            provider_manager=provider_manager,
+            legal_branch_override=legal_branch,
+        )
+    except SupportedProviderError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.delete("/{document_id}")

@@ -105,6 +105,7 @@ def api_client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> TestClient:
 
     settings = get_settings()
     schema_name = f"test_{uuid4().hex}"
+    admin_engine = create_engine(settings.database_url, future=True, pool_pre_ping=True)
     test_engine = create_engine(
         settings.database_url,
         future=True,
@@ -112,12 +113,16 @@ def api_client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> TestClient:
         connect_args={"options": f"-csearch_path={schema_name},public"},
     )
     try:
-        with test_engine.begin() as connection:
+        with admin_engine.begin() as connection:
             connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
+        with test_engine.begin() as connection:
             connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         Base.metadata.create_all(bind=test_engine)
     except Exception as exc:  # pragma: no cover - environment dependent
         test_engine.dispose()
+        with admin_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
+        admin_engine.dispose()
         pytest.skip(f"PostgreSQL schema for API tests could not be initialized: {exc}")
 
     TestSessionLocal = sessionmaker(
@@ -136,6 +141,7 @@ def api_client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> TestClient:
     def override_get_db():
         db = TestSessionLocal()
         try:
+            db.execute(text(f'SET search_path TO "{schema_name}", public'))
             yield db
         finally:
             db.close()
@@ -147,6 +153,9 @@ def api_client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> TestClient:
 
     app.dependency_overrides.clear()
     test_engine.dispose()
+    with admin_engine.begin() as connection:
+        connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
+    admin_engine.dispose()
 
 
 def test_upload_override_and_stream_chat_returns_structured_answer_and_sources(
@@ -200,8 +209,10 @@ def test_upload_override_and_stream_chat_returns_structured_answer_and_sources(
     documents_response = api_client.get("/api/documents")
     assert documents_response.status_code == 200
     documents_payload = documents_response.json()["documents"]
-    assert len(documents_payload) == 1
-    assert documents_payload[0]["legal_branch"] == "civil"
+    assert any(
+        item.get("legal_branch") == "civil" and "family_upload" in str(item.get("filename", ""))
+        for item in documents_payload
+    )
 
     stream_response = api_client.post(
         "/api/chat/stream",

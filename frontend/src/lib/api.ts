@@ -61,6 +61,12 @@ export const readJson = async <T>(
     err.payload = payload;
     throw err;
   }
+  if (!isJson || payload === undefined) {
+    const err: ApiError = new Error('Expected a JSON API response but received a different payload.');
+    err.status = res.status;
+    err.payload = payload;
+    throw err;
+  }
   return payload as T;
 };
 
@@ -184,7 +190,12 @@ export const streamSse = async (
 export const api = {
   listConversations: async () => {
     const payload = await readJson<any>('/api/chat/conversations');
-    const conversations = Array.isArray(payload) ? payload : payload.conversations ?? payload.items ?? [];
+    const conversations =
+      Array.isArray(payload)
+        ? payload
+        : payload && typeof payload === 'object'
+        ? payload.conversations ?? payload.items ?? []
+        : [];
     return { conversations: conversations.map(normalizeConversation) as ConversationSummary[] };
   },
   getConversation: (conversationId: number) =>
@@ -203,7 +214,12 @@ export const api = {
     readJson(`/api/chat/conversations/${conversationId}`, { method: 'DELETE' }),
   listDocuments: async () => {
     const payload = await readJson<any>('/api/documents');
-    const documents = Array.isArray(payload) ? payload : payload.documents ?? payload.items ?? [];
+    const documents =
+      Array.isArray(payload)
+        ? payload
+        : payload && typeof payload === 'object'
+        ? payload.documents ?? payload.items ?? []
+        : [];
     return { documents: documents.map(normalizeDocument) as DocumentSummary[] };
   },
   uploadDocuments: async (files: File[], legalBranch: LegalBranchChoice = 'all') => {

@@ -9,6 +9,18 @@ from urllib.request import Request, urlopen
 from typing import Any, Iterable
 
 
+EMBEDDING_BATCH_MAX_ITEMS = 8
+EMBEDDING_BATCH_MAX_CHARS = 12000
+EMBEDDING_BATCH_LIMIT_MARKERS = (
+    "too many tokens overall",
+    "maximum context length",
+    "context length",
+    "input too large",
+    "input is too long",
+    "too many tokens",
+)
+
+
 @dataclass
 class VisionExtractionResult:
     """Structured text extracted from one or more images by a model.
@@ -163,6 +175,51 @@ def _normalize_model(model_key: str | None, fallback: str | None) -> str:
     return model
 
 
+def _is_embedding_batch_limit_error(exc: SupportedProviderError) -> bool:
+    """Return whether an embedding error indicates the batch is too large.
+
+    Args:
+        exc: Provider error raised during embedding generation.
+
+    Returns:
+        bool: ``True`` when the provider rejected the batch size or token load.
+    """
+    message = str(exc).lower()
+    return any(marker in message for marker in EMBEDDING_BATCH_LIMIT_MARKERS)
+
+
+def _iter_embedding_batches(
+    texts: list[str],
+    *,
+    max_items: int = EMBEDDING_BATCH_MAX_ITEMS,
+    max_chars: int = EMBEDDING_BATCH_MAX_CHARS,
+) -> Iterable[list[str]]:
+    """Yield conservatively sized embedding batches.
+
+    Args:
+        texts: Input strings that should be embedded in order.
+        max_items: Maximum items per outbound provider request.
+        max_chars: Maximum combined character count per provider request.
+
+    Yields:
+        list[str]: Consecutive text batches that preserve the original order.
+    """
+    batch: list[str] = []
+    batch_chars = 0
+    for text in texts:
+        normalized_text = str(text or "")
+        text_chars = len(normalized_text)
+        exceeds_limits = len(batch) >= max_items or (batch and batch_chars + text_chars > max_chars)
+        if exceeds_limits:
+            yield batch
+            batch = []
+            batch_chars = 0
+        batch.append(normalized_text)
+        batch_chars += text_chars
+    if batch:
+        yield batch
+
+
 class _OpenAIStyleProviderClient(_BaseProviderClient):
     """Client for providers that implement the OpenAI-compatible schema."""
 
@@ -260,6 +317,29 @@ class _OpenAIStyleProviderClient(_BaseProviderClient):
             f"{self.provider_name} embedding response did not contain vectors."
         )
 
+    def _embed_batch(self, batch: list[str], model: str) -> list[list[float]]:
+        """Embed one batch and split it recursively when the provider rejects its size.
+
+        Args:
+            batch: Ordered texts to embed in a single outbound request.
+            model: Concrete embedding model name.
+
+        Returns:
+            list[list[float]]: Embedding vectors for the batch in input order.
+
+        Raises:
+            SupportedProviderError: If the provider still rejects a single-item batch.
+        """
+        payload = {"model": model, "input": batch}
+        try:
+            data = self._post("/embeddings", payload)
+        except SupportedProviderError as exc:
+            if len(batch) <= 1 or not _is_embedding_batch_limit_error(exc):
+                raise
+            midpoint = max(1, len(batch) // 2)
+            return self._embed_batch(batch[:midpoint], model) + self._embed_batch(batch[midpoint:], model)
+        return self._extract_embedding_vectors(data)
+
     def generate(
         self,
         messages: list[dict],
@@ -300,9 +380,10 @@ class _OpenAIStyleProviderClient(_BaseProviderClient):
             list[list[float]]: Embedding vectors in provider order.
         """
         model = _normalize_model(model_key, self.embedding_model)
-        payload = {"model": model, "input": texts}
-        data = self._post("/embeddings", payload)
-        return self._extract_embedding_vectors(data)
+        vectors: list[list[float]] = []
+        for batch in _iter_embedding_batches(texts):
+            vectors.extend(self._embed_batch(batch, model))
+        return vectors
 
     def extract_text_from_images(
         self,
@@ -483,6 +564,69 @@ class _GeminiProviderClient(_BaseProviderClient):
                 return _join_unique(texts)
         return json.dumps(data, ensure_ascii=False)
 
+    def _embed_single_text(self, model: str, text: str) -> list[float]:
+        """Embed one text input with Gemini's single-item endpoint.
+
+        Args:
+            model: Concrete embedding model name.
+            text: Input text to embed.
+
+        Returns:
+            list[float]: Embedding vector for the supplied text.
+        """
+        single_payload: dict[str, Any] = {"content": {"parts": [{"text": text}]}}
+        if self.embedding_output_dimensionality:
+            single_payload["outputDimensionality"] = self.embedding_output_dimensionality
+        single = self._post(
+            self._request_url(model, "embedContent"),
+            single_payload,
+        )
+        vector = (
+            single.get("embedding", {}).get("values")
+            if isinstance(single.get("embedding"), dict)
+            else single.get("embedding")
+        )
+        if not isinstance(vector, list):
+            raise SupportedProviderError("Gemini embedding response did not contain vectors.")
+        return [float(value) for value in vector]
+
+    def _embed_batch(self, batch: list[str], model: str) -> list[list[float]]:
+        """Embed one Gemini batch and split it if the provider rejects its size.
+
+        Args:
+            batch: Ordered texts to embed in one outbound request.
+            model: Concrete embedding model name.
+
+        Returns:
+            list[list[float]]: Embedding vectors for the batch in input order.
+        """
+        url = self._request_url(model, "batchEmbedContents")
+        requests = []
+        for text in batch:
+            request_payload: dict[str, Any] = {
+                "model": f"models/{model}",
+                "content": {"parts": [{"text": text}]},
+            }
+            if self.embedding_output_dimensionality:
+                request_payload["outputDimensionality"] = self.embedding_output_dimensionality
+            requests.append(request_payload)
+        payload = {"requests": requests}
+        try:
+            data = self._post(url, payload)
+        except SupportedProviderError as exc:
+            if len(batch) <= 1 or not _is_embedding_batch_limit_error(exc):
+                raise
+            midpoint = max(1, len(batch) // 2)
+            return self._embed_batch(batch[:midpoint], model) + self._embed_batch(batch[midpoint:], model)
+        vectors: list[list[float]] = []
+        for item in data.get("embeddings") or []:
+            vector = item.get("values") if isinstance(item, dict) else None
+            if isinstance(vector, list):
+                vectors.append([float(value) for value in vector])
+        if vectors:
+            return vectors
+        return [self._embed_single_text(model, text) for text in batch]
+
     def generate(
         self,
         messages: list[dict],
@@ -525,43 +669,9 @@ class _GeminiProviderClient(_BaseProviderClient):
             list[list[float]]: Embedding vectors in provider order.
         """
         model = _normalize_model(model_key, self.embedding_model)
-        url = self._request_url(model, "batchEmbedContents")
-        requests = []
-        for text in texts:
-            request_payload: dict[str, Any] = {
-                "model": f"models/{model}",
-                "content": {"parts": [{"text": text}]},
-            }
-            if self.embedding_output_dimensionality:
-                request_payload["outputDimensionality"] = self.embedding_output_dimensionality
-            requests.append(request_payload)
-        payload = {"requests": requests}
-        data = self._post(url, payload)
         vectors: list[list[float]] = []
-        for item in data.get("embeddings") or []:
-            vector = item.get("values") if isinstance(item, dict) else None
-            if isinstance(vector, list):
-                vectors.append([float(value) for value in vector])
-        if vectors:
-            return vectors
-        # Fallback to one-by-one embedding if the batch shape is unavailable.
-        vectors = []
-        for text in texts:
-            single_payload: dict[str, Any] = {"content": {"parts": [{"text": text}]}}
-            if self.embedding_output_dimensionality:
-                single_payload["outputDimensionality"] = self.embedding_output_dimensionality
-            single = self._post(
-                self._request_url(model, "embedContent"),
-                single_payload,
-            )
-            vector = (
-                single.get("embedding", {}).get("values")
-                if isinstance(single.get("embedding"), dict)
-                else single.get("embedding")
-            )
-            if not isinstance(vector, list):
-                raise SupportedProviderError("Gemini embedding response did not contain vectors.")
-            vectors.append([float(value) for value in vector])
+        for batch in _iter_embedding_batches(texts):
+            vectors.extend(self._embed_batch(batch, model))
         return vectors
 
     def extract_text_from_images(
