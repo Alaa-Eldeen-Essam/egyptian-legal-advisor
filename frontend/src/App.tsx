@@ -44,6 +44,23 @@ const makeId = () => `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const legalBranchLabel = (branch?: string) =>
   LEGAL_BRANCH_OPTIONS.find(option => option.value === branch)?.label ?? 'عام';
 
+const confidenceLabel = (value?: ChatMessage['answerConfidence']) => {
+  if (value === 'high') return 'ثقة عالية';
+  if (value === 'medium') return 'ثقة متوسطة';
+  if (value === 'low') return 'ثقة منخفضة';
+  if (value === 'conflict') return 'تعارض';
+  if (value === 'insufficient') return 'غير كاف';
+  return '';
+};
+
+const basisLabel = (value?: ChatMessage['answerBasis']) => {
+  if (value === 'official') return 'أساس رسمي';
+  if (value === 'library') return 'أساس مكتبي';
+  if (value === 'supplementary') return 'أساس تكميلي';
+  if (value === 'mixed') return 'أساس مختلط';
+  return '';
+};
+
 const retrievalModeHint = (mode: RetrievalMode) => {
   if (mode === 'documents') {
     return 'الوضع المحلي: يعتمد فقط على المستندات المرفوعة.';
@@ -67,7 +84,10 @@ const SourceCard = ({ source }: { source: SourceItem }) => {
   return (
     <div className="source-item">
       <div className="stack" style={{ gap: 6 }}>
-        <div className="badge">{label}</div>
+        <div className="controls" style={{ gap: 8 }}>
+          <div className="badge">{label}</div>
+          {source.support_label ? <div className="badge subtle">{source.support_label}</div> : null}
+        </div>
         <strong>{source.title || source.file_name || 'مصدر'}</strong>
         <span className="muted">
           {source.legal_branch ? `${legalBranchLabel(source.legal_branch)} • ` : ''}
@@ -150,6 +170,8 @@ export default function App() {
         role: message.role,
         content: message.content ?? message.prompt ?? message.answer ?? '',
         timestamp: message.timestamp ?? message.created_at,
+        answerConfidence: message.answer_confidence ?? undefined,
+        answerBasis: message.answer_basis ?? undefined,
         sources: message.sources ?? message.citations_json ?? []
       }));
       setMessages(nextMessages);
@@ -226,6 +248,8 @@ export default function App() {
                 ? {
                     ...item,
                     isStreaming: false,
+                    answerConfidence: payload.answer_confidence ?? undefined,
+                    answerBasis: payload.answer_basis ?? undefined,
                     sources
                   }
                 : item
@@ -404,9 +428,13 @@ export default function App() {
                 <div key={message.id} className={`message-row ${message.role}`}>
                   <div className="message-bubble">
                     {message.content || (message.isStreaming ? '...' : '')}
-                    {message.sources?.length ? (
+                    {message.sources?.length || message.answerConfidence || message.answerBasis ? (
                       <div className="bubble-meta">
-                        <span className="badge">{message.sources.length} مصدر</span>
+                        {message.answerConfidence ? (
+                          <span className={`badge confidence-${message.answerConfidence}`}>{confidenceLabel(message.answerConfidence)}</span>
+                        ) : null}
+                        {message.answerBasis ? <span className="badge subtle">{basisLabel(message.answerBasis)}</span> : null}
+                        {message.sources?.length ? <span className="badge">{message.sources.length} مصدر</span> : null}
                       </div>
                     ) : null}
                   </div>

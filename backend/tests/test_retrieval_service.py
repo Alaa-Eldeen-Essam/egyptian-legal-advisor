@@ -46,8 +46,8 @@ def _web_source(
     )
 
 
-def test_select_web_evidence_prefers_official_results_for_authoritative_queries() -> None:
-    """Keep authoritative legal-text queries anchored to tier-1 sources when available."""
+def test_select_web_evidence_keeps_official_results_first_for_authoritative_queries() -> None:
+    """Keep tier-1 sources first while still allowing mixed responsive evidence."""
     evidence = [
         _web_source(
             "official",
@@ -76,7 +76,7 @@ def test_select_web_evidence_prefers_official_results_for_authoritative_queries(
         3,
     )
 
-    assert [item.title for item in selected] == ["official"]
+    assert [item.title for item in selected] == ["official", "library", "consultation"]
 
 
 def test_select_web_evidence_falls_back_to_libraries_before_supplementary_sites() -> None:

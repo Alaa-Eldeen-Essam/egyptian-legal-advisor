@@ -25,6 +25,8 @@ export interface ChatMessage {
   content: string;
   timestamp?: string;
   isStreaming?: boolean;
+  answerConfidence?: 'high' | 'medium' | 'low' | 'conflict' | 'insufficient';
+  answerBasis?: 'official' | 'library' | 'supplementary' | 'mixed';
   sources?: SourceItem[];
 }
 
@@ -43,6 +45,8 @@ export interface SourceItem {
   excerpt?: string;
   score?: number;
   legal_branch?: LegalBranchChoice;
+  support_level?: 'authoritative' | 'strong_secondary' | 'informational' | 'reference';
+  support_label?: string;
   content_scope?: 'full_page' | 'compacted_full_page';
   content_truncated?: boolean;
 }

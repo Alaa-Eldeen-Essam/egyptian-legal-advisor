@@ -44,7 +44,15 @@ async def stream_chat(
             str: Encoded server-sent event frames.
         """
         try:
-            conversation, answer, citations, provider_used, model_key = await prepare_answer(
+            (
+                conversation,
+                answer,
+                citations,
+                provider_used,
+                model_key,
+                answer_confidence,
+                answer_basis,
+            ) = await prepare_answer(
                 db=db,
                 body=body,
                 provider_manager=provider_manager,
@@ -59,6 +67,8 @@ async def stream_chat(
                 provider_used=provider_used,
                 model_key=model_key,
                 retrieval_mode=body.retrieval_mode,
+                answer_confidence=answer_confidence,
+                answer_basis=answer_basis,
             )
             for chunk in chunk_answer_for_stream(answer):
                 yield encode_sse("delta", {"delta": chunk})
@@ -75,6 +85,8 @@ async def stream_chat(
                     },
                     "provider_used": provider_used,
                     "model_key_used": model_key,
+                    "answer_confidence": answer_confidence,
+                    "answer_basis": answer_basis,
                 },
             )
         except SupportedProviderError as exc:  # pragma: no cover - streamed failure path

@@ -32,6 +32,8 @@ def test_validate_grounded_answer_accepts_cited_structured_response() -> None:
     answer = (
         "الخلاصة\n"
         "- الاختصاص ينعقد لمحكمة الأسرة في هذه المسألة [1].\n\n"
+        "درجة الثقة\n"
+        "- عالية (رسمي): النتيجة مستندة إلى مستند مرفوع ومتسق [1].\n\n"
         "الأساس القانوني\n"
         "- النص المستند إليه يقرر اختصاص محكمة الأسرة بهذه المنازعات [1].\n\n"
         "المصادر\n"
@@ -100,8 +102,8 @@ def test_validate_grounded_answer_rejects_missing_citations() -> None:
     assert "uncited_sources_section" in reasons
 
 
-def test_validate_grounded_answer_rejects_supplementary_web_as_only_support() -> None:
-    """Reject authoritative-looking answers grounded only in supplementary web sources."""
+def test_validate_grounded_answer_rejects_overstated_confidence_for_supplementary_only_support() -> None:
+    """Reject answers that overstate certainty when support is supplementary only."""
     citations = [
         {
             "index": 1,
@@ -117,10 +119,12 @@ def test_validate_grounded_answer_rejects_supplementary_web_as_only_support() ->
     answer = (
         "الخلاصة\n"
         "- الحكم القانوني النهائي هو كذا [1].\n\n"
+        "درجة الثقة\n"
+        "- عالية (رسمي): هذه نتيجة قطعية ونهائية.\n\n"
         "الأساس القانوني\n"
         "- يستند هذا الجزم إلى المصدر المذكور [1].\n\n"
         "المصادر\n"
-        "- [1] محامي دوت كوم - مرجع تكميلي غير رسمي\n\n"
+        "- [1] محامي دوت كوم - مرجع معلوماتي غير رسمي\n\n"
         "تنبيه\n"
         "هذا الرد لأغراض معلوماتية عامة ولا يغني عن استشارة محام مرخص."
     )
@@ -128,11 +132,11 @@ def test_validate_grounded_answer_rejects_supplementary_web_as_only_support() ->
     is_valid, reasons = _validate_grounded_answer(answer, citations, "civil")
 
     assert is_valid is False
-    assert "supplementary_web_only" in reasons
+    assert "overstated_confidence" in reasons
 
 
 def test_build_supplementary_only_answer_surfaces_non_authoritative_status() -> None:
-    """Explain clearly when only non-authoritative web references were found."""
+    """Return a cautious informative answer when only supplementary web references were found."""
     citations = [
         {
             "index": 1,
@@ -154,8 +158,9 @@ def test_build_supplementary_only_answer_surfaces_non_authoritative_status() -> 
     )
 
     assert "الخلاصة" in response
-    assert "مرجع تكميلي غير رسمي" in response
-    assert "لا أستطيع تقديم إجابة قانونية قاطعة" in response
+    assert "درجة الثقة" in response
+    assert "مرجع معلوماتي غير رسمي" in response
+    assert "إفادة أولية" in response or "غير نهائية" in response
     assert "[1]" in response
 
 
@@ -182,6 +187,7 @@ def test_build_grounded_fallback_response_uses_available_citations() -> None:
     )
 
     assert "الخلاصة" in response
+    assert "درجة الثقة" in response
     assert "الأساس القانوني" in response
     assert "المصادر" in response
     assert "تنبيه" in response
@@ -415,6 +421,7 @@ def test_build_conflict_response_surfaces_conflict_in_required_sections() -> Non
     )
 
     assert "الخلاصة" in response
+    assert "درجة الثقة" in response
     assert "الأساس القانوني" in response
     assert "المصادر" in response
     assert "تنبيه" in response
@@ -460,7 +467,7 @@ def test_detect_source_conflicts_flags_opposite_positions_without_metadata_ancho
 
 
 def test_salvage_unsectioned_answer_builds_required_sections_from_cited_lines() -> None:
-    """Promote cited free-form lines into the final four-section contract."""
+    """Promote cited free-form lines into the final five-section contract."""
     citations = [
         {
             "index": 1,
@@ -479,6 +486,7 @@ def test_salvage_unsectioned_answer_builds_required_sections_from_cited_lines() 
 
     salvaged = _salvage_unsectioned_answer(answer, citations)
     assert salvaged.startswith("الخلاصة\n")
+    assert "\n\nدرجة الثقة\n" in salvaged
     assert "\n\nالأساس القانوني\n" in salvaged
     assert "\n\nالمصادر\n" in salvaged
     assert "[1]" in salvaged
@@ -534,6 +542,7 @@ def test_attempt_structured_generation_renders_final_sections_from_json() -> Non
     assert raw_output
     assert answer is not None
     assert "الخلاصة" in answer
+    assert "درجة الثقة" in answer
     assert "الأساس القانوني" in answer
     assert "المصادر" in answer
     assert "تنبيه" in answer

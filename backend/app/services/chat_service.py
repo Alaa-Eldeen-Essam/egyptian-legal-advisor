@@ -20,13 +20,14 @@ from app.utils.legal_branches import legal_branch_label, normalize_branch_filter
 
 
 settings = get_settings()
-LEGAL_RESPONSE_SECTIONS = ("الخلاصة", "الأساس القانوني", "المصادر", "تنبيه")
+LEGAL_RESPONSE_SECTIONS = ("الخلاصة", "درجة الثقة", "الأساس القانوني", "المصادر", "تنبيه")
 CITATION_MARKER_RE = re.compile(r"\[(\d+)\]")
 DISCLAIMER_TEXT = "هذا الرد لأغراض معلوماتية عامة ولا يغني عن استشارة محام مرخص."
 DISCLAIMER_RE = re.compile(r"لا\s+يغني\s+عن\s+استشارة\s+محام")
 PRESENTATION_NOISE_RE = re.compile(r"^(?:[-*_]{3,}|[`~]{3,})$")
 JSON_OBJECT_RE = re.compile(r"\{.*\}", flags=re.DOTALL)
 CONFLICT_NOTICE_RE = re.compile(r"(?:تعارض|تباين|تختلف|يتعارض|خلاف)")
+CONFIDENCE_SECTION_RE = re.compile(r"(?:عالية|متوسطة|منخفضة|تعارض|غير كافية)")
 CONFLICT_POLARITY_GROUPS = (
     (
         "allow_vs_disallow",
@@ -99,6 +100,19 @@ NEGATIVE_CONFLICT_CUES = tuple(
     )
 )
 INTERNAL_CITATION_FIELDS = {"grounding_text", "preview_excerpt"}
+CONFIDENCE_LABELS = {
+    "high": "عالية",
+    "medium": "متوسطة",
+    "low": "منخفضة",
+    "conflict": "تعارض",
+    "insufficient": "غير كافية",
+}
+ANSWER_BASIS_LABELS = {
+    "official": "رسمي",
+    "library": "مكتبي",
+    "supplementary": "تكميلي",
+    "mixed": "مختلط",
+}
 
 
 def _conversation_title_from_message(message: str) -> str:
@@ -301,46 +315,49 @@ def _detect_authority_conflicts(citations: list[dict]) -> list[dict]:
 
     conflicts: list[dict] = []
     for group in grouped.values():
-        group_citations = group["citations"]
-        if len(group_citations) < 2:
-            continue
+        grouped_by_support: dict[str, list[dict]] = {}
+        for citation in group["citations"]:
+            if not _is_strong_citation(citation):
+                continue
+            grouped_by_support.setdefault(_citation_support_level(citation), []).append(citation)
 
-        years = sorted(
-            {
-                str(citation.get("law_year") or "").strip()
-                for citation in group_citations
-                if str(citation.get("law_year") or "").strip()
-            }
-        )
-        decision_dates = sorted(
-            {
-                str(citation.get("decision_date") or "").strip()
-                for citation in group_citations
-                if str(citation.get("decision_date") or "").strip()
-            }
-        )
-        polarities = {_excerpt_polarity(_citation_analysis_text(citation)) for citation in group_citations}
+        for support_level, support_citations in grouped_by_support.items():
+            if len(support_citations) < 2:
+                continue
 
-        reasons: list[str] = []
-        if len(years) > 1:
-            reasons.append(f"law_year_mismatch:{','.join(years)}")
-        if len(decision_dates) > 1:
-            reasons.append(f"decision_date_mismatch:{','.join(decision_dates)}")
-        if 1 in polarities and -1 in polarities:
-            reasons.append("excerpt_polarity_conflict")
+            years = sorted(
+                {
+                    str(citation.get("law_year") or "").strip()
+                    for citation in support_citations
+                    if str(citation.get("law_year") or "").strip()
+                }
+            )
+            decision_dates = sorted(
+                {
+                    str(citation.get("decision_date") or "").strip()
+                    for citation in support_citations
+                    if str(citation.get("decision_date") or "").strip()
+                }
+            )
+            polarities = {_excerpt_polarity(_citation_analysis_text(citation)) for citation in support_citations}
+            if not (1 in polarities and -1 in polarities):
+                continue
 
-        if not reasons:
-            continue
+            reasons = ["excerpt_polarity_conflict"]
+            if len(years) > 1:
+                reasons.append(f"law_year_mismatch:{','.join(years)}")
+            if len(decision_dates) > 1:
+                reasons.append(f"decision_date_mismatch:{','.join(decision_dates)}")
 
-        markers = [citation["citation_marker"] for citation in group_citations]
-        conflicts.append(
-            {
-                "label": group["label"],
-                "reasons": reasons,
-                "markers": markers,
-                "citations": group_citations,
-            }
-        )
+            markers = [citation["citation_marker"] for citation in support_citations]
+            conflicts.append(
+                {
+                    "label": f"{group['label']} ({_citation_support_label({'kind': 'web', 'support_level': support_level})})",
+                    "reasons": reasons,
+                    "markers": markers,
+                    "citations": support_citations,
+                }
+            )
 
     return conflicts
 
@@ -407,6 +424,8 @@ def _build_conflict_response(query: str, legal_branch: str, conflicts: list[dict
     return (
         "الخلاصة\n"
         + "\n".join(summary_lines)
+        + "\n\nدرجة الثقة\n"
+        + _confidence_line("conflict", "mixed")
         + "\n\nالأساس القانوني\n"
         + "\n".join(basis_lines)
         + "\n\nالمصادر\n"
@@ -487,12 +506,14 @@ def _build_signal_conflict_response(
     return (
         "الخلاصة\n"
         + "\n".join(summary_lines)
+        + "\n\nدرجة الثقة\n"
+        + _confidence_line("low", "mixed", soft_conflicts=True)
         + "\n\nالأساس القانوني\n"
         + "\n".join(basis_lines)
         + "\n\nالمصادر\n"
         + sources_body
         + "\n\nتنبيه\n"
-        + f"توجد مؤشرات تعارض بين المصادر المعتمدة، لذلك تم عرض التعارض صراحةً بدل تقديم إجابة نهائية واحدة. {DISCLAIMER_TEXT}"
+        + f"توجد مؤشرات اختلاف بين بعض المصادر، لذلك عُرض هذا الاختلاف صراحةً مع تخفيف درجة الثقة بدلاً من إخفائه. {DISCLAIMER_TEXT}"
     ).strip()
 
 
@@ -509,11 +530,13 @@ def _answer_contract(citations: list[dict]) -> str:
     return (
         "الخلاصة\n"
         f"- اكتب من نقطة إلى ثلاث نقاط قصيرة، وكل نقطة يجب أن تنتهي باستشهاد من الاستشهادات المتاحة مثل {marker_examples}.\n\n"
+        "درجة الثقة\n"
+        "- اكتب سطراً واحداً يبدأ بدرجة الثقة: عالية أو متوسطة أو منخفضة أو تعارض أو غير كافية، ثم اذكر سبب الدرجة بإيجاز.\n\n"
         "الأساس القانوني\n"
         f"- اذكر النص أو المادة أو الحكم المعتمد، وكل سطر يجب أن ينتهي باستشهاد صحيح مثل {marker_examples}.\n\n"
         "المصادر\n"
         "- اكتب سطراً مستقلاً لكل مصدر مستخدم، بصيغة تبدأ برقم الاستشهاد ثم اسم المصدر.\n"
-        "- إذا كان المصدر مرجعاً تكميلياً غير رسمي أو مرجعاً دولياً تكميلياً فاذكر هذا الوصف صراحة في نفس السطر.\n\n"
+        "- إذا كان المصدر غير رسمي أو تكميلياً أو مرجعياً فاذكر وصف قوته صراحة في نفس السطر.\n\n"
         "تنبيه\n"
         f"{DISCLAIMER_TEXT}"
     )
@@ -537,11 +560,12 @@ def _build_generation_user_prompt(query: str, legal_branch: str, citations: list
         f"الفرع القانوني المطلوب: {branch_label}\n"
         f"الاستشهادات المسموح بها فقط: {markers}\n"
         "تحقق داخلياً قبل الإرسال النهائي من الشروط الآتية:\n"
-        "1. الأقسام الأربعة موجودة بالترتيب: الخلاصة، الأساس القانوني، المصادر، تنبيه.\n"
+        "1. الأقسام الخمسة موجودة بالترتيب: الخلاصة، درجة الثقة، الأساس القانوني، المصادر، تنبيه.\n"
         "2. كل سطر في الخلاصة والأساس القانوني ينتهي باستشهاد صحيح من القائمة المتاحة.\n"
-        "3. قسم المصادر يذكر فقط الاستشهادات المستخدمة فعلاً في الرد.\n"
-        "4. إذا استخدمت مرجعاً ويبياً غير رسمي أو مرجعاً دولياً تكميلياً فلا تجعله السند الوحيد لنتيجة قانونية قاطعة، واذكر وصفه صراحة في قسم المصادر.\n"
-        "5. لا تكرر أسماء الأقسام داخل جسم الأقسام، ولا تستخدم Markdown أو عناوين إضافية.\n"
+        "3. قسم درجة الثقة يحتوي سطراً واحداً واضحاً يذكر الدرجة وسببها بإيجاز.\n"
+        "4. قسم المصادر يذكر فقط الاستشهادات المستخدمة فعلاً في الرد.\n"
+        "5. إذا استخدمت مرجعاً غير رسمي أو مرجعياً فلا تصفه كمصدر رسمي أو قطعي، واذكر وصفه صراحة في قسم المصادر وخفف درجة الثقة بحسب ذلك.\n"
+        "6. لا تكرر أسماء الأقسام داخل جسم الأقسام، ولا تستخدم Markdown أو عناوين إضافية.\n"
         "أعط الرد النهائي فقط."
     )
 
@@ -567,6 +591,8 @@ def _build_contract_example_messages() -> list[dict]:
             "content": (
                 "الخلاصة\n"
                 "- تختص محكمة الأسرة بنظر دعوى النفقة [1].\n\n"
+                "درجة الثقة\n"
+                "- عالية (رسمي): النتيجة مستندة إلى مصدر قانوني مباشر ومتسق [1].\n\n"
                 "الأساس القانوني\n"
                 "- ينص المصدر المعروض على اختصاص محكمة الأسرة بدعاوى النفقة [1].\n\n"
                 "المصادر\n"
@@ -603,6 +629,7 @@ def _build_json_contract_example_messages() -> list[dict]:
             "content": json.dumps(
                 {
                     "summary": ["تختص محكمة الأسرة بنظر دعوى النفقة [1]."],
+                    "confidence": "عالية (رسمي): النتيجة مستندة إلى مصدر قانوني مباشر ومتسق.",
                     "legal_basis": ["يفيد النص المعروض باختصاص محكمة الأسرة بدعاوى النفقة [1]."],
                     "source_indexes": [1],
                     "notice": DISCLAIMER_TEXT,
@@ -747,6 +774,38 @@ def _citation_is_supplementary_web(citation: dict) -> bool:
     return citation.get("kind") == "web" and not bool(citation.get("can_support_authoritative_claims", False))
 
 
+def _citation_support_level(citation: dict) -> str:
+    """Return the normalized support-strength bucket for one citation.
+
+    Args:
+        citation: Serialized citation payload.
+
+    Returns:
+        str: Support bucket used for confidence and conflict handling.
+    """
+    if citation.get("kind") == "document":
+        return "authoritative"
+    if not citation.get("kind") and (
+        citation.get("law_number")
+        or citation.get("article_number")
+        or citation.get("court")
+        or citation.get("decision_number")
+        or citation.get("can_support_authoritative_claims")
+    ):
+        return "authoritative"
+    support_level = str(citation.get("support_level") or "").strip()
+    if support_level:
+        return support_level
+    trust_tier = citation.get("trust_tier")
+    if trust_tier == 1:
+        return "authoritative"
+    if trust_tier == 2:
+        return "strong_secondary"
+    if trust_tier == 3:
+        return "informational"
+    return "reference"
+
+
 def _citation_support_label(citation: dict) -> str:
     """Return a human-readable support label for one citation.
 
@@ -758,11 +817,133 @@ def _citation_support_label(citation: dict) -> str:
     """
     if citation.get("kind") == "document":
         return "مستند مرفوع"
-    if _citation_is_supplementary_web(citation):
-        if (citation.get("trust_tier") or 99) == 4:
-            return "مرجع دولي تكميلي"
-        return "مرجع تكميلي غير رسمي"
-    return "مصدر ويب يمكن الاستناد إليه"
+    support_label = str(citation.get("support_label") or "").strip()
+    if support_label:
+        return support_label
+    support_level = _citation_support_level(citation)
+    if support_level == "authoritative":
+        return "مصدر رسمي معتمد"
+    if support_level == "strong_secondary":
+        return "مرجع قانوني ثانوي قوي"
+    if support_level == "informational":
+        return "مرجع معلوماتي غير رسمي"
+    return "مرجع دولي/مرجعي"
+
+
+def _citation_basis_bucket(citation: dict) -> str:
+    """Map one citation to the answer-basis bucket used for metadata.
+
+    Args:
+        citation: Serialized citation payload.
+
+    Returns:
+        str: One of ``official``, ``library``, ``supplementary``, or ``mixed``.
+    """
+    support_level = _citation_support_level(citation)
+    if support_level == "authoritative":
+        return "official"
+    if support_level == "strong_secondary":
+        return "library"
+    return "supplementary"
+
+
+def _answer_basis_from_citations(citations: list[dict]) -> str:
+    """Infer the dominant answer basis from the selected citations.
+
+    Args:
+        citations: Serialized citations selected for the current answer.
+
+    Returns:
+        str: One of the persisted answer-basis buckets.
+    """
+    if not citations:
+        return "mixed"
+    buckets = {_citation_basis_bucket(citation) for citation in citations}
+    if buckets == {"official"}:
+        return "official"
+    if buckets == {"library"}:
+        return "library"
+    if buckets == {"supplementary"}:
+        return "supplementary"
+    if buckets == {"official", "library"}:
+        return "official"
+    return "mixed"
+
+
+def _is_strong_citation(citation: dict) -> bool:
+    """Return whether a citation belongs to a strong authority class.
+
+    Args:
+        citation: Serialized citation payload.
+
+    Returns:
+        bool: ``True`` for uploaded documents and tier-1/tier-2 style sources.
+    """
+    return _citation_support_level(citation) in {"authoritative", "strong_secondary"}
+
+
+def _derive_answer_confidence(
+    citations: list[dict],
+    *,
+    hard_conflicts: bool = False,
+    soft_conflicts: bool = False,
+    insufficient: bool = False,
+) -> str:
+    """Infer the confidence bucket for the current answer.
+
+    Args:
+        citations: Serialized citations selected for the current answer.
+        hard_conflicts: Whether unresolved strong-source conflicts exist.
+        soft_conflicts: Whether weaker disagreements remain in the evidence.
+        insufficient: Whether retrieval failed to provide responsive evidence.
+
+    Returns:
+        str: Confidence bucket persisted on the assistant message.
+    """
+    if insufficient or not citations:
+        return "insufficient"
+    if hard_conflicts:
+        return "conflict"
+    basis = _answer_basis_from_citations(citations)
+    if basis == "official":
+        return "medium" if soft_conflicts else "high"
+    if basis == "library":
+        return "low" if soft_conflicts else "medium"
+    if basis == "supplementary":
+        return "low"
+    if _has_authoritative_support(citations):
+        return "medium"
+    return "low"
+
+
+def _confidence_line(answer_confidence: str, answer_basis: str, *, soft_conflicts: bool = False) -> str:
+    """Build the canonical confidence line rendered inside the answer.
+
+    Args:
+        answer_confidence: Internal confidence bucket.
+        answer_basis: Internal answer-basis bucket.
+        soft_conflicts: Whether weaker disagreements should be disclosed.
+
+    Returns:
+        str: One dashed Arabic line describing confidence and basis.
+    """
+    confidence_label = CONFIDENCE_LABELS.get(answer_confidence, "متوسطة")
+    basis_label = ANSWER_BASIS_LABELS.get(answer_basis, "مختلط")
+    if answer_confidence == "high":
+        reason = "النتيجة مستندة إلى مصدر رسمي أو مستند مرفوع مع اتساق ظاهر بين الأدلة."
+    elif answer_confidence == "medium":
+        reason = "النتيجة مدعومة بمراجع قوية أو بمزيج من مصادر رسمية وثانوية دون تعارض حاسم."
+    elif answer_confidence == "low":
+        reason = "النتيجة إرشادية وليست نهائية لأن السند المتاح ثانوي أو تكميلي أكثر من كونه نصاً رسمياً مباشراً."
+    elif answer_confidence == "conflict":
+        reason = "المصادر القوية المتاحة تتعارض على النقطة القانونية نفسها، لذلك لا يمكن ترجيح نتيجة واحدة بأمان."
+    else:
+        reason = "الأدلة المتاحة لا تكفي لبناء إجابة قانونية يمكن الاعتماد عليها."
+    if soft_conflicts and answer_confidence in {"medium", "low"}:
+        reason += " توجد أيضاً اختلافات بين بعض المصادر الأضعف أو التفسيرية، لذا يلزم التعامل مع النتيجة بحذر."
+    return f"- {confidence_label} ({basis_label}): {reason}"
+
+
 def _citation_scope_label(citation: dict) -> str | None:
     """Return a human-readable label describing how a web page was grounded.
 
@@ -793,7 +974,7 @@ def _has_authoritative_support(citations: list[dict]) -> bool:
     """
     return any(
         citation.get("kind") == "document"
-        or bool(citation.get("can_support_authoritative_claims", False))
+        or _citation_support_level(citation) in {"authoritative", "strong_secondary"}
         for citation in citations
     )
 
@@ -862,7 +1043,10 @@ def _build_system_prompt(sources: list[dict], legal_branch: str, conflicts: list
     )
     conflict_guidance = _build_conflict_guidance(conflicts or [])
     if conflict_guidance:
-        prompt = f"{prompt}\n\n{conflict_guidance}\nيجب أن تذكر وجود التعارض صراحة في الخلاصة والأساس القانوني، وألا تقدم نتيجة قاطعة."
+        prompt = (
+            f"{prompt}\n\n{conflict_guidance}\n"
+            "يجب أن تذكر وجود التعارض صراحة في الخلاصة ودرجة الثقة والأساس القانوني، وألا تقدم نتيجة قاطعة."
+        )
     return prompt
 
 
@@ -889,12 +1073,14 @@ def _build_json_generation_system_prompt(
         f"الفرع القانوني المطلوب: {branch_label}.",
         f"الاستشهادات المسموح بها فقط: {markers}.",
         "لا تستخدم أي أرقام استشهاد خارج القائمة المتاحة.",
-        "إذا كان المصدر الويبي مرجعاً تكميلياً غير رسمي أو مرجعاً دولياً تكميلياً فلا تجعله السند الوحيد لنتيجة قانونية قاطعة.",
-        "إذا كانت الأدلة غير كافية أو متعارضة فاذكر ذلك بوضوح داخل summary وlegal_basis.",
+        "أجب حتى لو كانت الأدلة المتاحة ثانوية أو تكميلية، لكن خفف درجة الثقة واذكر طبيعة المصدر بدقة.",
+        "إذا كان المصدر الويبي غير رسمي أو مرجعياً فلا تصفه كمصدر رسمي أو نهائي.",
+        "إذا كانت الأدلة غير كافية أو متعارضة فاذكر ذلك بوضوح داخل summary وconfidence وlegal_basis.",
         "البنية المطلوبة حرفيًا:",
         json.dumps(
             {
                 "summary": ["سطر موجز ينتهي باستشهاد صحيح مثل [1]."],
+                "confidence": "متوسطة (مكتبي): سطر عربي واحد يصف درجة الثقة وسببها بإيجاز.",
                 "legal_basis": ["سطر يوضح الأساس القانوني وينتهي باستشهاد صحيح مثل [1]."],
                 "source_indexes": [1],
                 "notice": DISCLAIMER_TEXT,
@@ -903,12 +1089,13 @@ def _build_json_generation_system_prompt(
         ),
         "summary وlegal_basis يجب أن يكونا قائمتين من 1 إلى 3 أسطر.",
         "كل سطر في summary وlegal_basis يجب أن ينتهي باستشهاد صحيح.",
+        "confidence يجب أن يكون سطراً عربياً واحداً يبدأ بإحدى الدرجات التالية: عالية، متوسطة، منخفضة، تعارض، غير كافية.",
         "notice يجب أن يكون جملة عربية واحدة قصيرة.",
     ]
     conflict_guidance = _build_conflict_guidance(conflicts)
     if conflict_guidance:
         lines.append(conflict_guidance)
-        lines.append("يجب أن يتضمن أول سطر في summary وأول سطر في legal_basis إشارة صريحة إلى وجود التعارض.")
+        lines.append("يجب أن يتضمن confidence وأول سطر في summary وأول سطر في legal_basis إشارة صريحة إلى وجود التعارض.")
     return "\n".join(lines)
 
 
@@ -1063,6 +1250,7 @@ def _render_structured_payload(
     """
     markers = _resolve_source_indexes(payload, citations)
     summary_lines = _normalize_generated_lines(payload.get("summary"))
+    confidence_lines = _normalize_generated_lines(payload.get("confidence"))
     legal_basis_lines = _normalize_generated_lines(payload.get("legal_basis"))
 
     if conflicts:
@@ -1070,8 +1258,18 @@ def _render_structured_payload(
         conflict_basis = _build_conflict_basis_lines(conflicts)
         summary_lines = conflict_summary + [line for line in summary_lines if line not in conflict_summary]
         legal_basis_lines = conflict_basis + [line for line in legal_basis_lines if line not in conflict_basis]
+        if not confidence_lines:
+            confidence_lines = ["تعارض (مختلط): توجد مصادر قوية متعارضة على النقطة القانونية نفسها."]
+    elif not confidence_lines:
+        confidence_lines = [
+            _confidence_line(
+                _derive_answer_confidence(citations),
+                _answer_basis_from_citations(citations),
+            ).lstrip("- ").strip()
+        ]
 
     summary_body = _normalize_list_lines(_append_markers_to_lines("\n".join(summary_lines), markers))
+    confidence_body = _normalize_list_lines("\n".join(confidence_lines[:1]))
     legal_basis_body = _normalize_list_lines(_append_markers_to_lines("\n".join(legal_basis_lines), markers))
     used_markers = _citation_markers_from_text(f"{summary_body}\n{legal_basis_body}", citations)
     sources_body = _rebuild_sources_section(citations, used_markers)
@@ -1080,12 +1278,14 @@ def _render_structured_payload(
     if not DISCLAIMER_RE.search(raw_notice):
         raw_notice = f"{raw_notice} {DISCLAIMER_TEXT}".strip()
 
-    if not summary_body or not legal_basis_body or not sources_body:
+    if not summary_body or not confidence_body or not legal_basis_body or not sources_body:
         return ""
 
     return (
         "الخلاصة\n"
         f"{summary_body}\n\n"
+        "درجة الثقة\n"
+        f"{confidence_body}\n\n"
         "الأساس القانوني\n"
         f"{legal_basis_body}\n\n"
         "المصادر\n"
@@ -1172,7 +1372,8 @@ def _repair_structured_generation(
         "أعد المحاولة في JSON فقط.\n"
         f"أسباب الرفض: {reasons_text}\n"
         "يجب أن تكون summary وlegal_basis قائمتين قصيرتين وكل سطر ينتهي باستشهاد صحيح.\n"
-        "إذا وُجد تعارض بين المصادر فاذكره صراحة في أول سطر من summary وأول سطر من legal_basis.\n"
+        "ويجب أن يحتوي confidence على سطر عربي واحد يذكر درجة الثقة وسببها بإيجاز.\n"
+        "إذا وُجد تعارض بين المصادر فاذكره صراحة في confidence وأول سطر من summary وأول سطر من legal_basis.\n"
         "المخرجات المرفوضة:\n"
         f"{failed_output}"
     )
@@ -1350,10 +1551,11 @@ def _coerce_answer_to_citation_contract(answer: str, citations: list[dict]) -> s
         str: Repaired answer when section headings exist, else the input answer.
     """
     normalized = _normalize_heading_variants(answer)
-    if not all(section in normalized for section in LEGAL_RESPONSE_SECTIONS):
+    if not all(section in normalized for section in ("الخلاصة", "الأساس القانوني", "المصادر")):
         return answer
 
     summary_body = _clean_section_body(_extract_section_body(normalized, "الخلاصة"))
+    confidence_body = _clean_section_body(_extract_section_body(normalized, "درجة الثقة"))
     legal_basis_body = _clean_section_body(_extract_section_body(normalized, "الأساس القانوني"))
     sources_body = _clean_section_body(_extract_section_body(normalized, "المصادر"))
     notice_body = _clean_section_body(_extract_section_body(normalized, "تنبيه"))
@@ -1362,6 +1564,12 @@ def _coerce_answer_to_citation_contract(answer: str, citations: list[dict]) -> s
     legal_basis_markers = _citation_markers_from_text(f"{legal_basis_body}\n{sources_body}\n{summary_body}", citations)
 
     summary_body = _normalize_list_lines(_append_markers_to_lines(summary_body, summary_markers))
+    if not confidence_body:
+        confidence_body = _confidence_line(
+            _derive_answer_confidence(citations),
+            _answer_basis_from_citations(citations),
+        )
+    confidence_body = _normalize_list_lines(confidence_body)
     legal_basis_body = _normalize_list_lines(_append_markers_to_lines(legal_basis_body, legal_basis_markers))
     used_markers = _citation_markers_from_text(f"{summary_body}\n{legal_basis_body}", citations)
     sources_body = _rebuild_sources_section(citations, used_markers)
@@ -1370,16 +1578,67 @@ def _coerce_answer_to_citation_contract(answer: str, citations: list[dict]) -> s
     if not DISCLAIMER_RE.search(notice):
         notice = f"{notice}\n{DISCLAIMER_TEXT}".strip() if notice else DISCLAIMER_TEXT
 
-    if not summary_body or not legal_basis_body or not sources_body:
+    if not summary_body or not confidence_body or not legal_basis_body or not sources_body:
         return answer
 
     return (
         "الخلاصة\n"
         f"{summary_body}\n\n"
+        "درجة الثقة\n"
+        f"{confidence_body}\n\n"
         "الأساس القانوني\n"
         f"{legal_basis_body}\n\n"
         "المصادر\n"
         f"{sources_body}\n\n"
+        "تنبيه\n"
+        f"{notice}"
+    ).strip()
+
+
+def _overlay_confidence_section(
+    answer: str,
+    answer_confidence: str,
+    answer_basis: str,
+    *,
+    soft_conflicts: bool = False,
+) -> str:
+    """Replace the confidence section with the backend-computed confidence line.
+
+    Args:
+        answer: Structured answer after canonicalization.
+        answer_confidence: Backend-derived confidence bucket.
+        answer_basis: Backend-derived answer-basis bucket.
+        soft_conflicts: Whether weaker disagreements should be disclosed.
+
+    Returns:
+        str: Answer with a normalized confidence section.
+    """
+    normalized = _normalize_heading_variants(answer)
+    if not all(section in normalized for section in ("الخلاصة", "الأساس القانوني", "المصادر")):
+        return answer
+
+    summary_body = _clean_section_body(_extract_section_body(normalized, "الخلاصة"))
+    legal_basis_body = _clean_section_body(_extract_section_body(normalized, "الأساس القانوني"))
+    sources_body = _clean_section_body(_extract_section_body(normalized, "المصادر"))
+    notice_body = _clean_section_body(_extract_section_body(normalized, "تنبيه"))
+    confidence_body = _normalize_list_lines(
+        _confidence_line(answer_confidence, answer_basis, soft_conflicts=soft_conflicts)
+    )
+    notice = notice_body
+    if not DISCLAIMER_RE.search(notice):
+        notice = f"{notice}\n{DISCLAIMER_TEXT}".strip() if notice else DISCLAIMER_TEXT
+    if not summary_body or not legal_basis_body or not sources_body:
+        return answer
+
+    return (
+        "الخلاصة\n"
+        f"{_normalize_list_lines(summary_body)}\n\n"
+        "درجة الثقة\n"
+        f"{confidence_body}\n\n"
+        "الأساس القانوني\n"
+        f"{_normalize_list_lines(legal_basis_body)}\n\n"
+        "المصادر\n"
+        f"{_normalize_list_lines(sources_body)}\n\n"
         "تنبيه\n"
         f"{notice}"
     ).strip()
@@ -1424,6 +1683,12 @@ def _salvage_unsectioned_answer(answer: str, citations: list[dict]) -> str:
     summary_lines = cleaned_lines[:summary_count]
     basis_lines = cleaned_lines[summary_count:] or cleaned_lines[: min(len(cleaned_lines), 3)]
     summary_body = _normalize_list_lines("\n".join(summary_lines))
+    confidence_body = _normalize_list_lines(
+        _confidence_line(
+            _derive_answer_confidence(citations),
+            _answer_basis_from_citations(citations),
+        )
+    )
     legal_basis_body = _normalize_list_lines("\n".join(basis_lines))
     used_markers = _citation_markers_from_text(f"{summary_body}\n{legal_basis_body}", citations)
     sources_body = _rebuild_sources_section(citations, used_markers)
@@ -1434,6 +1699,8 @@ def _salvage_unsectioned_answer(answer: str, citations: list[dict]) -> str:
     return (
         "الخلاصة\n"
         f"{summary_body}\n\n"
+        "درجة الثقة\n"
+        f"{confidence_body}\n\n"
         "الأساس القانوني\n"
         f"{legal_basis_body}\n\n"
         "المصادر\n"
@@ -1453,7 +1720,7 @@ def _canonicalize_structured_answer(answer: str) -> str:
         str: Canonical answer when the required sections are present, else ``""``.
     """
     normalized = _normalize_heading_variants(answer)
-    if not all(section in normalized for section in LEGAL_RESPONSE_SECTIONS):
+    if not all(section in normalized for section in ("الخلاصة", "الأساس القانوني", "المصادر")):
         return ""
 
     section_bodies = {
@@ -1464,6 +1731,10 @@ def _canonicalize_structured_answer(answer: str) -> str:
         return ""
 
     section_bodies["الخلاصة"] = _normalize_list_lines(section_bodies["الخلاصة"])
+    if not section_bodies["درجة الثقة"]:
+        section_bodies["درجة الثقة"] = _normalize_list_lines(_confidence_line("medium", "mixed"))
+    else:
+        section_bodies["درجة الثقة"] = _normalize_list_lines(section_bodies["درجة الثقة"])
     section_bodies["الأساس القانوني"] = _normalize_list_lines(section_bodies["الأساس القانوني"])
     section_bodies["المصادر"] = _normalize_list_lines(section_bodies["المصادر"])
 
@@ -1474,6 +1745,8 @@ def _canonicalize_structured_answer(answer: str) -> str:
     return (
         "الخلاصة\n"
         f"{section_bodies['الخلاصة']}\n\n"
+        "درجة الثقة\n"
+        f"{section_bodies['درجة الثقة']}\n\n"
         "الأساس القانوني\n"
         f"{section_bodies['الأساس القانوني']}\n\n"
         "المصادر\n"
@@ -1500,6 +1773,9 @@ def _build_insufficient_evidence_answer(legal_branch: str) -> str:
     return (
         "الخلاصة\n"
         f"لا أستطيع تقديم إجابة قانونية موثوقة {branch_context} لأن المصادر المتاحة لا تكفي لبناء رد مستند إلى مرجع رسمي أو مستند مرفوع.\n\n"
+        "درجة الثقة\n"
+        + _confidence_line("insufficient", "mixed")
+        + "\n\n"
         "الأساس القانوني\n"
         "تعذر العثور على مواد أو أحكام أو نصوص رسمية كافية تدعم إجابة دقيقة بدرجة تسمح بالاعتماد عليها.\n\n"
         "المصادر\n"
@@ -1514,7 +1790,7 @@ def _build_supplementary_only_answer(
     legal_branch: str,
     citations: list[dict],
 ) -> str:
-    """Build a deterministic response when only supplementary web sources exist.
+    """Build a cautious informative answer when only supplementary web sources exist.
 
     Args:
         query: Raw user legal question.
@@ -1522,8 +1798,8 @@ def _build_supplementary_only_answer(
         citations: Serialized supplementary citations selected for the answer.
 
     Returns:
-        str: Structured Arabic answer that refuses to treat supplementary web
-        references as authoritative legal support.
+        str: Structured Arabic answer that stays informative without treating
+        supplementary web references as definitive legal authority.
     """
     branch_context = (
         f"ضمن فرع {legal_branch_label(legal_branch)}"
@@ -1533,18 +1809,21 @@ def _build_supplementary_only_answer(
     used_markers = [citation["citation_marker"] for citation in citations]
     sources_body = _rebuild_sources_section(citations, used_markers)
     summary_lines = [
-        f"- لا أستطيع تقديم إجابة قانونية قاطعة عن السؤال '{query}' {branch_context} لأن المتاح حالياً مجرد مراجع ويب تكميلية غير رسمية وليست نصوصاً رسمية أو مستندات مرفوعة."
+        f"- يمكن تقديم إفادة أولية عن السؤال '{query}' {branch_context} استناداً إلى مراجع تفسيرية أو استشارية، لكن النتيجة تظل غير نهائية لغياب النص الرسمي أو المستند المرفوع المباشر."
     ]
     basis_lines = [
-        "- المصادر الويبية المتاحة تساعد في الفهم الأولي أو المقارنة، لكنها لا تكفي وحدها كسند قانوني نهائي لإثبات حكم أو إجراء أو نص قانوني."
+        "- المصادر الويبية المتاحة تساعد في الفهم العملي الأولي وتوضيح الاتجاه الغالب، لكنها لا ترقى وحدها إلى سند قانوني رسمي قاطع."
     ]
     for citation in citations[:3]:
+        excerpt = _citation_display_excerpt(citation, max_chars=260)
         basis_lines.append(
-            f"- {citation['citation_marker']} {citation.get('citation_label') or citation.get('title') or 'مصدر'}: {_citation_support_label(citation)}."
+            f"- {citation['citation_marker']} {citation.get('citation_label') or citation.get('title') or 'مصدر'}: {excerpt} ({_citation_support_label(citation)})."
         )
     return (
         "الخلاصة\n"
         + "\n".join(summary_lines)
+        + "\n\nدرجة الثقة\n"
+        + _confidence_line("low", "supplementary")
         + "\n\nالأساس القانوني\n"
         + "\n".join(basis_lines)
         + "\n\nالمصادر\n"
@@ -1573,6 +1852,7 @@ def _ensure_legal_sections(answer: str) -> str:
 
     return (
         f"الخلاصة\n{normalized}\n\n"
+        f"درجة الثقة\n{_confidence_line('medium', 'mixed')}\n\n"
         "الأساس القانوني\nتعذر على النموذج تنسيق الأساس القانوني بالكامل، لكن الإجابة أعلاه مبنية فقط على المصادر المرفقة.\n\n"
         "المصادر\nراجع الاستشهادات المدرجة في الرد والمصادر المرفقة.\n\n"
         f"تنبيه\n{DISCLAIMER_TEXT}"
@@ -1656,6 +1936,12 @@ def _validate_grounded_answer(
         if not CITATION_MARKER_RE.search(section_body):
             reasons.append(f"uncited_section:{section_name}")
 
+    confidence_body = _extract_section_body(answer, "درجة الثقة")
+    if not confidence_body:
+        reasons.append("missing_section:درجة الثقة")
+    elif not CONFIDENCE_SECTION_RE.search(confidence_body):
+        reasons.append("invalid_confidence_section")
+
     sources_body = _extract_section_body(answer, "المصادر")
     if not sources_body:
         reasons.append("missing_sources_section")
@@ -1668,13 +1954,17 @@ def _validate_grounded_answer(
         for citation in substantive_citations
         if _citation_is_supplementary_web(citation)
     ]
-    if supplementary_citations and not _has_authoritative_support(substantive_citations):
-        reasons.append("supplementary_web_only")
     for citation in supplementary_citations:
         source_line = _sources_line_for_marker(sources_body, citation["citation_marker"])
         support_label = _citation_support_label(citation)
         if support_label not in source_line:
             reasons.append(f"unlabeled_supplementary_source:{citation['index']}")
+        if "رسمي" in source_line and support_label != "مصدر رسمي معتمد":
+            reasons.append(f"misleading_source_label:{citation['index']}")
+
+    if supplementary_citations and not _has_authoritative_support(substantive_citations):
+        if "عالية" in confidence_body:
+            reasons.append("overstated_confidence")
 
     if DISCLAIMER_TEXT not in answer:
         reasons.append("missing_disclaimer")
@@ -1819,7 +2109,7 @@ def _regenerate_answer_from_scaffold(
         str: Freshly generated answer draft.
     """
     system_prompt = (
-        "أنت محرر قانوني عربي شديد الانضباط. اكتب الرد النهائي فقط، والتزم حرفيًا بالعناوين الأربعة "
+        "أنت محرر قانوني عربي شديد الانضباط. اكتب الرد النهائي فقط، والتزم حرفيًا بالعناوين الخمسة "
         "وبالاستشهادات المسموح بها، ولا تضف أي تمهيد أو شرح أو Markdown."
     )
     user_prompt = _build_scaffold_regeneration_prompt(query, legal_branch, citations, reasons)
@@ -1858,7 +2148,9 @@ def _build_grounded_fallback_response(
         if legal_branch != "all"
         else "في النطاق القانوني المتاح"
     )
-    top_citations = citations[: min(len(citations), 3)]
+    top_citations = citations[: min(len(citations), 4)]
+    answer_basis = _answer_basis_from_citations(top_citations)
+    answer_confidence = _derive_answer_confidence(top_citations, soft_conflicts=bool(conflicts))
     summary_points = [
         f"- يتصل السؤال '{query}' بالمصادر المتاحة {branch_context}، لكن الصياغة التوليدية لم تستوف شروط الاستشهاد الصريح؛ لذلك أقدّم خلاصة حذرة مبنية مباشرة على المراجع التالية."
     ]
@@ -1897,6 +2189,8 @@ def _build_grounded_fallback_response(
     return (
         "الخلاصة\n"
         + "\n".join(summary_points)
+        + "\n\nدرجة الثقة\n"
+        + _confidence_line(answer_confidence, answer_basis, soft_conflicts=bool(conflicts))
         + "\n\nالأساس القانوني\n"
         + "\n".join(legal_basis_points)
         + "\n\nالمصادر\n"
@@ -1949,7 +2243,7 @@ async def prepare_answer(
     body: ChatStreamRequest,
     provider_manager: ProviderManager,
     app_settings: Settings | None = None,
-) -> tuple[Conversation, str, list[dict], str, str | None]:
+) -> tuple[Conversation, str, list[dict], str, str | None, str, str]:
     """Retrieve evidence and generate the final grounded legal answer.
 
     Args:
@@ -1959,8 +2253,9 @@ async def prepare_answer(
         app_settings: Optional settings override used mainly in tests.
 
     Returns:
-        tuple[Conversation, str, list[dict], str, str | None]: Conversation row,
-        final answer text, serialized citations, provider name, and model key.
+        tuple[Conversation, str, list[dict], str, str | None, str, str]:
+        Conversation row, final answer text, serialized citations, provider
+        name, model key, answer confidence, and answer basis.
     """
     config = app_settings or settings
     legal_branch = normalize_branch_filter(body.legal_branch)
@@ -2001,19 +2296,27 @@ async def prepare_answer(
     serialized_sources = [_serialize_source(source, index) for index, source in enumerate(ordered_sources, start=1)]
     if not serialized_sources:
         answer = _build_insufficient_evidence_answer(legal_branch)
-        return conversation, answer, [], selected_provider_name, body.model_key
-    if all(citation.get("kind") == "web" for citation in serialized_sources) and not _has_authoritative_support(serialized_sources):
-        answer = _build_supplementary_only_answer(body.message, legal_branch, serialized_sources)
-        return conversation, answer, serialized_sources, selected_provider_name, body.model_key
+        return conversation, answer, [], selected_provider_name, body.model_key, "insufficient", "mixed"
+
+    answer_basis = _answer_basis_from_citations(serialized_sources)
     authority_conflicts = _detect_authority_conflicts(serialized_sources)
     if authority_conflicts:
         answer = _build_conflict_response(body.message, legal_branch, authority_conflicts, serialized_sources)
-        return conversation, answer, serialized_sources, selected_provider_name, body.model_key
+        return conversation, answer, serialized_sources, selected_provider_name, body.model_key, "conflict", answer_basis
 
-    signal_conflicts = _detect_source_conflicts(serialized_sources)
-    if signal_conflicts:
-        answer = _build_signal_conflict_response(body.message, legal_branch, signal_conflicts, serialized_sources)
-        return conversation, answer, serialized_sources, selected_provider_name, body.model_key
+    hard_conflict_pairs = {
+        tuple(sorted(conflict["markers"]))
+        for conflict in authority_conflicts
+    }
+    signal_conflicts = [
+        conflict
+        for conflict in _detect_source_conflicts(serialized_sources)
+        if tuple(sorted((conflict.marker_a, conflict.marker_b))) not in hard_conflict_pairs
+    ]
+    derived_confidence = _derive_answer_confidence(
+        serialized_sources,
+        soft_conflicts=bool(signal_conflicts),
+    )
 
     structured_answer, _structured_raw_output = _attempt_structured_generation(
         query=body.message,
@@ -2026,13 +2329,27 @@ async def prepare_answer(
     if structured_answer:
         structured_answer = _ensure_legal_sections(structured_answer)
         structured_answer = _coerce_answer_to_citation_contract(structured_answer, serialized_sources)
+        structured_answer = _overlay_confidence_section(
+            structured_answer,
+            derived_confidence,
+            answer_basis,
+            soft_conflicts=bool(signal_conflicts),
+        )
         structured_valid, structured_reasons = _validate_grounded_answer(
             structured_answer,
             serialized_sources,
             legal_branch,
         )
         if structured_valid:
-            return conversation, structured_answer, serialized_sources, _resolved_generation_provider_name(selected_provider_name, selected_provider), _resolved_generation_model_key(selected_provider, body.model_key)
+            return (
+                conversation,
+                structured_answer,
+                serialized_sources,
+                _resolved_generation_provider_name(selected_provider_name, selected_provider),
+                _resolved_generation_model_key(selected_provider, body.model_key),
+                derived_confidence,
+                answer_basis,
+            )
 
         repaired_structured_answer = _repair_structured_generation(
             query=body.message,
@@ -2050,13 +2367,27 @@ async def prepare_answer(
                 repaired_structured_answer,
                 serialized_sources,
             )
+            repaired_structured_answer = _overlay_confidence_section(
+                repaired_structured_answer,
+                derived_confidence,
+                answer_basis,
+                soft_conflicts=bool(signal_conflicts),
+            )
             repaired_structured_valid, _ = _validate_grounded_answer(
                 repaired_structured_answer,
                 serialized_sources,
                 legal_branch,
             )
             if repaired_structured_valid:
-                return conversation, repaired_structured_answer, serialized_sources, _resolved_generation_provider_name(selected_provider_name, selected_provider), _resolved_generation_model_key(selected_provider, body.model_key)
+                return (
+                    conversation,
+                    repaired_structured_answer,
+                    serialized_sources,
+                    _resolved_generation_provider_name(selected_provider_name, selected_provider),
+                    _resolved_generation_model_key(selected_provider, body.model_key),
+                    derived_confidence,
+                    answer_basis,
+                )
     else:
         structured_reasons = ["invalid_structured_output"]
 
@@ -2087,6 +2418,12 @@ async def prepare_answer(
     answer = _salvage_unsectioned_answer(answer, serialized_sources)
     answer = _ensure_legal_sections(answer)
     answer = _coerce_answer_to_citation_contract(answer, serialized_sources)
+    answer = _overlay_confidence_section(
+        answer,
+        derived_confidence,
+        answer_basis,
+        soft_conflicts=bool(signal_conflicts),
+    )
     is_valid, reasons = _validate_grounded_answer(answer, serialized_sources, legal_branch)
 
     if not is_valid:
@@ -2102,9 +2439,23 @@ async def prepare_answer(
         repaired_answer = _salvage_unsectioned_answer(repaired_answer, serialized_sources)
         repaired_answer = _ensure_legal_sections(repaired_answer)
         repaired_answer = _coerce_answer_to_citation_contract(repaired_answer, serialized_sources)
+        repaired_answer = _overlay_confidence_section(
+            repaired_answer,
+            derived_confidence,
+            answer_basis,
+            soft_conflicts=bool(signal_conflicts),
+        )
         repaired_valid, repaired_reasons = _validate_grounded_answer(repaired_answer, serialized_sources, legal_branch)
         if repaired_valid:
-            return conversation, repaired_answer, serialized_sources, _resolved_generation_provider_name(selected_provider_name, selected_provider), _resolved_generation_model_key(selected_provider, body.model_key)
+            return (
+                conversation,
+                repaired_answer,
+                serialized_sources,
+                _resolved_generation_provider_name(selected_provider_name, selected_provider),
+                _resolved_generation_model_key(selected_provider, body.model_key),
+                derived_confidence,
+                answer_basis,
+            )
         if _can_retry_from_scaffold(repaired_reasons):
             scaffold_answer = _regenerate_answer_from_scaffold(
                 query=body.message,
@@ -2117,17 +2468,48 @@ async def prepare_answer(
             scaffold_answer = _salvage_unsectioned_answer(scaffold_answer, serialized_sources)
             scaffold_answer = _ensure_legal_sections(scaffold_answer)
             scaffold_answer = _coerce_answer_to_citation_contract(scaffold_answer, serialized_sources)
+            scaffold_answer = _overlay_confidence_section(
+                scaffold_answer,
+                derived_confidence,
+                answer_basis,
+                soft_conflicts=bool(signal_conflicts),
+            )
             scaffold_valid, scaffold_reasons = _validate_grounded_answer(
                 scaffold_answer,
                 serialized_sources,
                 legal_branch,
             )
             if scaffold_valid:
-                return conversation, scaffold_answer, serialized_sources, _resolved_generation_provider_name(selected_provider_name, selected_provider), _resolved_generation_model_key(selected_provider, body.model_key)
+                return (
+                    conversation,
+                    scaffold_answer,
+                    serialized_sources,
+                    _resolved_generation_provider_name(selected_provider_name, selected_provider),
+                    _resolved_generation_model_key(selected_provider, body.model_key),
+                    derived_confidence,
+                    answer_basis,
+                )
             repaired_reasons = scaffold_reasons
-        answer = _build_grounded_fallback_response(body.message, serialized_sources, legal_branch, repaired_reasons)
+        if answer_basis == "supplementary" and not _has_authoritative_support(serialized_sources):
+            answer = _build_supplementary_only_answer(body.message, legal_branch, serialized_sources)
+        else:
+            answer = _build_grounded_fallback_response(
+                body.message,
+                serialized_sources,
+                legal_branch,
+                repaired_reasons,
+                conflicts=signal_conflicts or None,
+            )
 
-    return conversation, answer, serialized_sources, _resolved_generation_provider_name(selected_provider_name, selected_provider), _resolved_generation_model_key(selected_provider, body.model_key)
+    return (
+        conversation,
+        answer,
+        serialized_sources,
+        _resolved_generation_provider_name(selected_provider_name, selected_provider),
+        _resolved_generation_model_key(selected_provider, body.model_key),
+        derived_confidence,
+        answer_basis,
+    )
 
 
 def persist_chat_turn(
@@ -2139,6 +2521,8 @@ def persist_chat_turn(
     provider_used: str,
     model_key: str | None,
     retrieval_mode: str,
+    answer_confidence: str | None = None,
+    answer_basis: str | None = None,
 ) -> tuple[Message, Message]:
     """Persist the user message and assistant answer as one chat turn.
 
@@ -2151,6 +2535,8 @@ def persist_chat_turn(
         provider_used: Provider name used for generation.
         model_key: Concrete model used for generation, if specified.
         retrieval_mode: Retrieval mode used for this turn.
+        answer_confidence: Confidence bucket persisted on the assistant message.
+        answer_basis: Dominant source basis persisted on the assistant message.
 
     Returns:
         tuple[Message, Message]: Persisted user and assistant message rows.
@@ -2163,6 +2549,8 @@ def persist_chat_turn(
         provider=None,
         model_key=None,
         retrieval_mode=retrieval_mode,
+        answer_confidence=None,
+        answer_basis=None,
         citations_json=None,
     )
     answer_record = Message(
@@ -2172,6 +2560,8 @@ def persist_chat_turn(
         provider=provider_used,
         model_key=model_key,
         retrieval_mode=retrieval_mode,
+        answer_confidence=answer_confidence,
+        answer_basis=answer_basis,
         citations_json=public_citations,
     )
     if conversation.title == "محادثة جديدة" and user_message:

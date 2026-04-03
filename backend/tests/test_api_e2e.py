@@ -231,12 +231,15 @@ def test_upload_override_and_stream_chat_returns_structured_answer_and_sources(
     stream_response.close()
 
     assert "الخلاصة" in answer_text
+    assert "درجة الثقة" in answer_text
     assert "الأساس القانوني" in answer_text
     assert "المصادر" in answer_text
     assert "هذا الرد لأغراض معلوماتية عامة" in answer_text
     assert "تم استخدام هذا الرد الاحتياطي" not in answer_text
     assert provider.generate_calls >= 2
     assert done_event["provider_used"] == "mistral"
+    assert done_event["answer_confidence"] in {"high", "medium", "low"}
+    assert done_event["answer_basis"] in {"official", "library", "supplementary", "mixed"}
     assert done_event["retrieval_summary"]["documents_used"] >= 1
     assert done_event["retrieval_summary"]["web_used"] == 0
     assert done_event["sources"]
@@ -288,6 +291,7 @@ def test_stream_chat_returns_rule_based_conflict_response_without_generation(
     answer_text = "".join(event.get("delta", "") for event in events if event["event"] == "delta")
     stream_response.close()
 
+    assert "درجة الثقة" in answer_text
     assert "تعارض" in answer_text
     assert "لا يجوز الجزم بإجابة قانونية واحدة" in answer_text
     assert "[1]" in answer_text and "[2]" in answer_text

@@ -19,6 +19,9 @@ class LegalSourceCatalogEntry:
         seed_url: Canonical source URL used for discovery and smoke tests.
         can_support_authoritative_claims: Whether the source may substantively
             support legal conclusions instead of only providing context.
+        support_level: Internal source-strength bucket used by retrieval and
+            answer-grounding logic.
+        support_label: Human-readable Arabic support-strength label.
         order: Curated source order for deterministic ranking within a tier.
     """
 
@@ -29,6 +32,8 @@ class LegalSourceCatalogEntry:
     display_name: str
     seed_url: str
     can_support_authoritative_claims: bool
+    support_level: str
+    support_label: str
     order: int
 
 
@@ -41,6 +46,8 @@ DEFAULT_LEGAL_SOURCE_CATALOG = (
         display_name="بوابة الحكومة المصرية - القوانين",
         seed_url="https://www.egypt.gov.eg/arabic/laws/default.aspx",
         can_support_authoritative_claims=True,
+        support_level="authoritative",
+        support_label="مصدر رسمي معتمد",
         order=0,
     ),
     LegalSourceCatalogEntry(
@@ -51,6 +58,8 @@ DEFAULT_LEGAL_SOURCE_CATALOG = (
         display_name="الموسوعة القانونية - وزارة العدل",
         seed_url="https://emj-eg.com",
         can_support_authoritative_claims=True,
+        support_level="authoritative",
+        support_label="مصدر رسمي معتمد",
         order=1,
     ),
     LegalSourceCatalogEntry(
@@ -61,6 +70,8 @@ DEFAULT_LEGAL_SOURCE_CATALOG = (
         display_name="مجلس الدولة المصري",
         seed_url="https://esc.gov.eg/ar/homepage/",
         can_support_authoritative_claims=True,
+        support_level="authoritative",
+        support_label="مصدر رسمي معتمد",
         order=2,
     ),
     LegalSourceCatalogEntry(
@@ -71,6 +82,8 @@ DEFAULT_LEGAL_SOURCE_CATALOG = (
         display_name="المحكمة الدستورية العليا",
         seed_url="https://hccourt.gov.eg",
         can_support_authoritative_claims=True,
+        support_level="authoritative",
+        support_label="مصدر رسمي معتمد",
         order=3,
     ),
     LegalSourceCatalogEntry(
@@ -81,6 +94,8 @@ DEFAULT_LEGAL_SOURCE_CATALOG = (
         display_name="الموسوعة القانونية المصرية",
         seed_url="https://lawegypt.net",
         can_support_authoritative_claims=True,
+        support_level="strong_secondary",
+        support_label="مرجع قانوني ثانوي قوي",
         order=4,
     ),
     LegalSourceCatalogEntry(
@@ -91,6 +106,8 @@ DEFAULT_LEGAL_SOURCE_CATALOG = (
         display_name="منشورات قانونية",
         seed_url="https://manshurat.org",
         can_support_authoritative_claims=True,
+        support_level="strong_secondary",
+        support_label="مرجع قانوني ثانوي قوي",
         order=5,
     ),
     LegalSourceCatalogEntry(
@@ -101,6 +118,8 @@ DEFAULT_LEGAL_SOURCE_CATALOG = (
         display_name="الموسوعة القانونية الشاملة",
         seed_url="https://www.lawerlaws.com",
         can_support_authoritative_claims=True,
+        support_level="strong_secondary",
+        support_label="مرجع قانوني ثانوي قوي",
         order=6,
     ),
     LegalSourceCatalogEntry(
@@ -111,6 +130,8 @@ DEFAULT_LEGAL_SOURCE_CATALOG = (
         display_name="المنصة القانونية - SajPlus",
         seed_url="https://sajplus.com",
         can_support_authoritative_claims=True,
+        support_level="strong_secondary",
+        support_label="مرجع قانوني ثانوي قوي",
         order=7,
     ),
     LegalSourceCatalogEntry(
@@ -121,6 +142,8 @@ DEFAULT_LEGAL_SOURCE_CATALOG = (
         display_name="منصة قانوني",
         seed_url="https://qanony.app",
         can_support_authoritative_claims=False,
+        support_level="informational",
+        support_label="مرجع معلوماتي غير رسمي",
         order=8,
     ),
     LegalSourceCatalogEntry(
@@ -131,6 +154,8 @@ DEFAULT_LEGAL_SOURCE_CATALOG = (
         display_name="محامي دوت كوم",
         seed_url="https://moohamy.com",
         can_support_authoritative_claims=False,
+        support_level="informational",
+        support_label="مرجع معلوماتي غير رسمي",
         order=9,
     ),
     LegalSourceCatalogEntry(
@@ -141,6 +166,8 @@ DEFAULT_LEGAL_SOURCE_CATALOG = (
         display_name="منصة استشارتي",
         seed_url="https://estisharti.com",
         can_support_authoritative_claims=False,
+        support_level="informational",
+        support_label="مرجع معلوماتي غير رسمي",
         order=10,
     ),
     LegalSourceCatalogEntry(
@@ -151,6 +178,8 @@ DEFAULT_LEGAL_SOURCE_CATALOG = (
         display_name="مكتبة الكونغرس - دليل القانون المصري",
         seed_url="https://guides.loc.gov/law-egypt",
         can_support_authoritative_claims=False,
+        support_level="reference",
+        support_label="مرجع دولي/مرجعي",
         order=11,
     ),
     LegalSourceCatalogEntry(
@@ -161,6 +190,8 @@ DEFAULT_LEGAL_SOURCE_CATALOG = (
         display_name="Egypt Justice",
         seed_url="https://egyptjustice.com",
         can_support_authoritative_claims=False,
+        support_level="reference",
+        support_label="مرجع دولي/مرجعي",
         order=12,
     ),
     LegalSourceCatalogEntry(
@@ -171,6 +202,8 @@ DEFAULT_LEGAL_SOURCE_CATALOG = (
         display_name="Egypt Laws",
         seed_url="https://www.egyptlaws.com",
         can_support_authoritative_claims=False,
+        support_level="reference",
+        support_label="مرجع دولي/مرجعي",
         order=13,
     ),
     LegalSourceCatalogEntry(
@@ -181,6 +214,8 @@ DEFAULT_LEGAL_SOURCE_CATALOG = (
         display_name="GlobaLex - NYU Law",
         seed_url="https://www.nyulawglobal.org/globalex/Egypt1.html",
         can_support_authoritative_claims=False,
+        support_level="reference",
+        support_label="مرجع دولي/مرجعي",
         order=14,
     ),
 )
@@ -234,6 +269,8 @@ def build_active_source_catalog(
                 display_name=domain,
                 seed_url=f"https://{domain}/",
                 can_support_authoritative_claims=False,
+                support_level="reference",
+                support_label="مرجع مخصص عبر الإعدادات",
                 order=next_order,
             )
         )

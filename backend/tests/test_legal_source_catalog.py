@@ -29,8 +29,12 @@ def test_default_legal_source_catalog_assigns_expected_trust_tiers() -> None:
     catalog = {entry.domain: entry for entry in load_default_legal_source_catalog()}
 
     assert catalog["egypt.gov.eg"].trust_tier == 1
+    assert catalog["egypt.gov.eg"].support_level == "authoritative"
     assert catalog["emj-eg.com"].can_support_authoritative_claims is True
     assert catalog["lawegypt.net"].trust_tier == 2
+    assert catalog["lawegypt.net"].support_level == "strong_secondary"
     assert catalog["moohamy.com"].trust_tier == 3
     assert catalog["moohamy.com"].can_support_authoritative_claims is False
+    assert catalog["moohamy.com"].support_level == "informational"
     assert catalog["guides.loc.gov"].trust_tier == 4
+    assert catalog["guides.loc.gov"].support_level == "reference"

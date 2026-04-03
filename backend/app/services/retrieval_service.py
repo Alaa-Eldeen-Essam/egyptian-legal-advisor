@@ -59,6 +59,8 @@ class SourceEvidence:
         trust_tier: Lower numbers indicate stronger trust.
         can_support_authoritative_claims: Whether the source may substantively
             support legal conclusions instead of only providing context.
+        support_level: Internal support-strength bucket for the evidence.
+        support_label: Human-readable Arabic support-strength label.
         display_name: Curated source display name when available.
         grounding_text: Internal evidence body used for prompting and conflict
             detection. For web sources this can contain the full page or a
@@ -89,6 +91,8 @@ class SourceEvidence:
     source_category_label: str | None = None
     trust_tier: int | None = None
     can_support_authoritative_claims: bool = True
+    support_level: str | None = None
+    support_label: str | None = None
     display_name: str | None = None
     grounding_text: str | None = None
     preview_excerpt: str | None = None
@@ -123,6 +127,8 @@ class SourceEvidence:
             "source_category_label": self.source_category_label,
             "trust_tier": self.trust_tier,
             "can_support_authoritative_claims": self.can_support_authoritative_claims,
+            "support_level": self.support_level,
+            "support_label": self.support_label,
             "display_name": self.display_name,
             "content_scope": self.content_scope,
             "content_truncated": self.content_truncated,
@@ -608,7 +614,7 @@ def _select_web_evidence(
     filters: dict[str, str | None],
     top_k: int,
 ) -> list[SourceEvidence]:
-    """Apply trust-tier gating to ranked web evidence.
+    """Apply trust-aware ranking while keeping mixed responsive evidence.
 
     Args:
         evidence: Raw web evidence candidates.
@@ -617,33 +623,18 @@ def _select_web_evidence(
         top_k: Maximum number of web sources to return.
 
     Returns:
-        list[SourceEvidence]: Trust-gated web evidence for the answer.
+        list[SourceEvidence]: Ranked responsive web evidence for the answer.
     """
     if not evidence:
         return []
 
     ranked = _rank_web_sources(evidence)
     responsive = [item for item in ranked if _is_responsive_web_evidence(item, filters)]
+    target_count = max(int(top_k), 5)
     if not responsive:
-        return ranked[:top_k]
+        return ranked[:target_count]
 
-    tier_one = [item for item in responsive if item.trust_tier == 1]
-    tier_two = [item for item in responsive if item.trust_tier == 2]
-    supplementary = [
-        item
-        for item in responsive
-        if item.trust_tier not in {1, 2} or not item.can_support_authoritative_claims
-    ]
-    if _is_authoritative_query(query) and tier_one:
-        return tier_one[:top_k]
-    if tier_one:
-        return (tier_one + tier_two)[:top_k]
-    if tier_two:
-        primary = tier_two[:top_k]
-        if len(primary) < top_k:
-            primary.extend(supplementary[: top_k - len(primary)])
-        return primary[:top_k]
-    return supplementary[:top_k]
+    return responsive[:target_count]
 
 
 async def _fetch_url_text(
@@ -790,6 +781,30 @@ async def retrieve_web_sources(
                 trust_tier=source_entry.trust_tier if source_entry else None,
                 can_support_authoritative_claims=(
                     source_entry.can_support_authoritative_claims if source_entry else False
+                ),
+                support_level=(
+                    getattr(source_entry, "support_level", None)
+                    or (
+                        "authoritative"
+                        if source_entry and getattr(source_entry, "trust_tier", None) == 1
+                        else "strong_secondary"
+                        if source_entry and getattr(source_entry, "trust_tier", None) == 2
+                        else "informational"
+                        if source_entry and getattr(source_entry, "trust_tier", None) == 3
+                        else "reference"
+                    )
+                ),
+                support_label=(
+                    getattr(source_entry, "support_label", None)
+                    or (
+                        "مصدر رسمي معتمد"
+                        if source_entry and getattr(source_entry, "trust_tier", None) == 1
+                        else "مرجع قانوني ثانوي قوي"
+                        if source_entry and getattr(source_entry, "trust_tier", None) == 2
+                        else "مرجع معلوماتي غير رسمي"
+                        if source_entry and getattr(source_entry, "trust_tier", None) == 3
+                        else "مرجع مرجعي"
+                    )
                 ),
                 display_name=source_entry.display_name if source_entry else title,
                 content_scope="full_page",

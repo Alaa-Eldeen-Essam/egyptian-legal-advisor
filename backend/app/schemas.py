@@ -76,6 +76,8 @@ class SourceItem(BaseModel):
         trust_tier: Lower numbers indicate stronger source trust.
         can_support_authoritative_claims: Whether the source can substantively
             support legal conclusions.
+        support_level: Internal source-strength bucket used for answer logic.
+        support_label: Human-readable Arabic source-strength label.
         display_name: Curated source display name when available.
         content_scope: Whether a web citation used the full page or a
             deterministic compaction of that page.
@@ -100,6 +102,8 @@ class SourceItem(BaseModel):
     source_category_label: str | None = None
     trust_tier: int | None = None
     can_support_authoritative_claims: bool | None = None
+    support_level: str | None = None
+    support_label: str | None = None
     display_name: str | None = None
     content_scope: Literal["full_page", "compacted_full_page"] | None = None
     content_truncated: bool | None = None
@@ -131,6 +135,8 @@ class MessageItem(BaseModel):
         provider: Provider used for assistant generation, when applicable.
         model_key: Concrete model used for the message, when captured.
         retrieval_mode: Retrieval mode used for this turn.
+        answer_confidence: Confidence bucket assigned to assistant answers.
+        answer_basis: Dominant source basis assigned to assistant answers.
         citations_json: Raw citation payload persisted on the message row.
         sources: Frontend-friendly alias of the citation payload.
         created_at: Timestamp when the message was saved.
@@ -144,6 +150,8 @@ class MessageItem(BaseModel):
     provider: str | None = None
     model_key: str | None = None
     retrieval_mode: str | None = None
+    answer_confidence: str | None = None
+    answer_basis: str | None = None
     citations_json: list[dict] | None = None
     sources: list[dict] | None = None
     created_at: datetime

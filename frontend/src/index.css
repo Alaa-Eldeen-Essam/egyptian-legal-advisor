@@ -392,6 +392,37 @@ select, .control {
   border: 1px solid rgba(138, 95, 43, 0.18);
 }
 
+.badge.subtle {
+  background: rgba(84, 63, 37, 0.08);
+  color: #5a4630;
+  border-color: rgba(84, 63, 37, 0.14);
+}
+
+.badge.confidence-high {
+  background: rgba(50, 120, 76, 0.14);
+  color: #24553a;
+  border-color: rgba(50, 120, 76, 0.22);
+}
+
+.badge.confidence-medium {
+  background: rgba(183, 127, 27, 0.14);
+  color: #7c5410;
+  border-color: rgba(183, 127, 27, 0.22);
+}
+
+.badge.confidence-low,
+.badge.confidence-insufficient {
+  background: rgba(168, 78, 34, 0.14);
+  color: #7b3817;
+  border-color: rgba(168, 78, 34, 0.22);
+}
+
+.badge.confidence-conflict {
+  background: rgba(141, 53, 80, 0.14);
+  color: #6e1f3a;
+  border-color: rgba(141, 53, 80, 0.22);
+}
+
 .stack {
   display: flex;
   flex-direction: column;

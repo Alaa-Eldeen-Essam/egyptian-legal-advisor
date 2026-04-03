@@ -202,8 +202,8 @@ export const api = {
     readJson<{
       conversation_id: number;
       title: string;
-      messages?: Array<{ id?: number; role: 'user' | 'assistant'; content?: string; prompt?: string; answer?: string; timestamp?: string; created_at?: string; sources?: any[] }>;
-      history?: Array<{ id?: number; role: 'user' | 'assistant'; content?: string; prompt?: string; answer?: string; timestamp?: string; created_at?: string; sources?: any[] }>;
+      messages?: Array<{ id?: number; role: 'user' | 'assistant'; content?: string; prompt?: string; answer?: string; timestamp?: string; created_at?: string; answer_confidence?: string; answer_basis?: string; sources?: any[] }>;
+      history?: Array<{ id?: number; role: 'user' | 'assistant'; content?: string; prompt?: string; answer?: string; timestamp?: string; created_at?: string; answer_confidence?: string; answer_basis?: string; sources?: any[] }>;
     }>(`/api/chat/conversations/${conversationId}`),
   renameConversation: (conversationId: number, title: string) =>
     readJson(`/api/chat/conversations/${conversationId}`, {

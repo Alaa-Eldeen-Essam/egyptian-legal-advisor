@@ -45,6 +45,8 @@ class Message(Base):
     provider: Mapped[str | None] = mapped_column(String(50))
     model_key: Mapped[str | None] = mapped_column(String(120))
     retrieval_mode: Mapped[str | None] = mapped_column(String(20))
+    answer_confidence: Mapped[str | None] = mapped_column(String(20))
+    answer_basis: Mapped[str | None] = mapped_column(String(20))
     citations_json: Mapped[list[dict] | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
