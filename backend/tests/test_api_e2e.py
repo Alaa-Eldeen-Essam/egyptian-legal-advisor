@@ -110,8 +110,8 @@ def api_client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> TestClient:
         settings.database_url,
         future=True,
         pool_pre_ping=True,
-        connect_args={"options": f"-csearch_path={schema_name},public"},
-    )
+        connect_args={"options": f"-csearch_path={schema_name},public", "application_name": schema_name},
+    ).execution_options(schema_translate_map={None: schema_name})  # every table lives in the test schema
     try:
         with admin_engine.begin() as connection:
             connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
@@ -154,6 +154,11 @@ def api_client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> TestClient:
     app.dependency_overrides.clear()
     test_engine.dispose()
     with admin_engine.begin() as connection:
+        # a streamed response can leave its session open; close only this test's connections before dropping
+        connection.execute(
+            text("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = :name"),
+            {"name": schema_name},
+        )
         connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
     admin_engine.dispose()
 
@@ -293,6 +298,6 @@ def test_stream_chat_returns_rule_based_conflict_response_without_generation(
 
     assert "درجة الثقة" in answer_text
     assert "تعارض" in answer_text
-    assert "لا يجوز الجزم بإجابة قانونية واحدة" in answer_text
+    assert "لا يمكن تقديم إجابة قانونية قاطعة" in answer_text
     assert "[1]" in answer_text and "[2]" in answer_text
     assert provider.generate_calls == 0

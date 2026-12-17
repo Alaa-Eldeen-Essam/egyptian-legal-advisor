@@ -55,6 +55,7 @@ export interface DocumentSummary {
   document_id: number;
   filename: string;
   original_filename?: string;
+  title?: string;
   page_count?: number;
   chunk_count?: number;
   extraction_mode?: string;

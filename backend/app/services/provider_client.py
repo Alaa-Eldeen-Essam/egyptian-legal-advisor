@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import base64
 import json
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -543,16 +544,22 @@ class _GeminiProviderClient(_BaseProviderClient):
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        try:
-            with urlopen(request, timeout=90.0) as response:
-                raw = response.read().decode("utf-8")
-        except HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="ignore") if exc.fp else ""
-            raise SupportedProviderError(
-                f"gemini request failed with HTTP {exc.code}: {detail or exc.reason}"
-            ) from exc
-        except URLError as exc:
-            raise SupportedProviderError(f"gemini request failed: {exc.reason}") from exc
+        for attempt in range(5):
+            try:
+                with urlopen(request, timeout=90.0) as response:
+                    raw = response.read().decode("utf-8")
+                break
+            except HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="ignore") if exc.fp else ""
+                # per-minute limits and overloads clear quickly; a per-day quota does not, so fail over at once
+                if exc.code in (429, 500, 503) and "PerDay" not in detail and attempt < 4:
+                    time.sleep(5 * 2**attempt)
+                    continue
+                raise SupportedProviderError(
+                    f"gemini request failed with HTTP {exc.code}: {detail or exc.reason}"
+                ) from exc
+            except URLError as exc:
+                raise SupportedProviderError(f"gemini request failed: {exc.reason}") from exc
         if not raw.strip():
             return {}
         return json.loads(raw)

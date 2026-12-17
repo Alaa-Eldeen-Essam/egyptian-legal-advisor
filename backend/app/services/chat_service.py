@@ -671,6 +671,10 @@ def _citations_share_anchor(citation_a: dict, citation_b: dict) -> bool:
     """
     if citation_a.get("kind") != citation_b.get("kind"):
         return False
+    article_a = str(citation_a.get("article_number") or "").strip()
+    article_b = str(citation_b.get("article_number") or "").strip()
+    if article_a and article_b and article_a != article_b:
+        return False  # different articles of one law are different legal points, not a conflict
     anchor_a = _citation_anchor_key(citation_a)
     anchor_b = _citation_anchor_key(citation_b)
     if not anchor_a or not anchor_b:
@@ -1163,7 +1167,8 @@ def _normalize_generated_lines(value: Any) -> list[str]:
     else:
         return []
     lines = [re.sub(r"\s+", " ", item).strip() for item in candidates if str(item).strip()]
-    return [line for line in lines if line]
+    # models sometimes echo a section heading ("الخلاصة") as the first line of a field
+    return [line for line in lines if line and line.strip(" -:*#") not in LEGAL_RESPONSE_SECTIONS]
 
 
 def _resolve_source_indexes(payload: dict[str, Any], citations: list[dict]) -> list[str]:
@@ -1407,7 +1412,8 @@ def _extract_section_body(answer: str, section_name: str) -> str:
     Returns:
         str: Section body text, or an empty string when absent.
     """
-    pattern = rf"{re.escape(section_name)}\s*(.*?)(?=\n(?:{'|'.join(map(re.escape, LEGAL_RESPONSE_SECTIONS))})\s*$|\Z)"
+    # the heading must be a whole line: the same word can appear inside other sections' text
+    pattern = rf"^[ \t]*{re.escape(section_name)}[ \t]*:?[ \t]*$\n?(.*?)(?=\n[ \t]*(?:{'|'.join(map(re.escape, LEGAL_RESPONSE_SECTIONS))})[ \t]*:?[ \t]*$|\Z)"
     match = re.search(pattern, answer, flags=re.MULTILINE | re.DOTALL)
     return match.group(1).strip() if match else ""
 

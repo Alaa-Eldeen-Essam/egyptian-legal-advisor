@@ -33,6 +33,7 @@ const normalizeDocument = (item: any): DocumentSummary => ({
   document_id: Number(item.document_id ?? item.id ?? 0),
   filename: String(item.filename ?? item.file_name ?? item.name ?? ''),
   original_filename: item.original_filename ?? item.originalName ?? item.display_name ?? undefined,
+  title: item.title ?? undefined,
   page_count: item.page_count ?? item.pages ?? undefined,
   chunk_count: item.chunk_count ?? item.chunks ?? undefined,
   extraction_mode: item.extraction_mode ?? item.mode ?? undefined,

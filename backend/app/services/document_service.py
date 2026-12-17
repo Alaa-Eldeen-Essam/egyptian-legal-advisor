@@ -4,6 +4,7 @@ from collections import Counter
 import hashlib
 import io
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -110,7 +111,8 @@ class ExtractionResult:
 
 def _safe_filename(name: str) -> str:
     """Return a filesystem-safe filename fragment."""
-    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name.strip())
+    cleaned = re.sub(r"[^\w.-]+", "_", Path(name).name.strip())  # \w keeps Arabic letters; no path parts
+    cleaned = cleaned.lstrip(".")
     return cleaned or "document"
 
 
@@ -143,6 +145,28 @@ def _pdf_page_to_png_bytes(payload: bytes, page_index: int) -> bytes:
 def _vision_instruction(filename: str, page_number: int | None = None) -> str:
     """Build the Arabic extraction instruction passed to vision models."""
     return render_vision_instruction(filename, page_number)
+
+
+_PRESENTATION_FORMS_RE = re.compile(r"[\uFB50-\uFDFF\uFE70-\uFEFF]")
+_DIGIT_RUN_RE = re.compile(r"[0-9\u0660-\u0669]{2,}")
+
+
+def repair_visual_arabic(text: str) -> str:
+    """Repair Arabic PDF text stored in visual order (common in Official Gazette PDFs).
+
+    Such PDFs extract as presentation-form glyphs with mirrored brackets and reversed multi-digit numbers,
+    which breaks search and law/article detection. Text that is not mostly presentation forms is returned as-is.
+    """
+    arabic = sum(1 for ch in text if "\u0600" <= ch <= "\u06FF" or "\uFB50" <= ch <= "\uFEFF")
+    if not arabic or len(_PRESENTATION_FORMS_RE.findall(text)) / arabic < 0.3:
+        return text
+    text = unicodedata.normalize("NFKC", text).replace("\u06CC", "\u064A").replace("\u06A9", "\u0643")
+    text = text.translate(str.maketrans("\u06F0\u06F1\u06F2\u06F3\u06F4\u06F5\u06F6\u06F7\u06F8\u06F9", "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669"))
+    text = text.translate(str.maketrans("()", ")(")).replace("\u0640", "")  # mirrored brackets, kashida
+    text = re.sub(r"[\uE000-\uF8FF]", "", text)  # private-use glyphs some PDF fonts emit
+    text = re.sub(r"(?<=[\u0621-\u064A])[ \t]+(?=[\u0649\u0629](?![\u0621-\u064A]))", "", text)  # "الت ى" -> "التى"
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    return _DIGIT_RUN_RE.sub(lambda match: match.group(0)[::-1], text)
 
 
 def extract_text_from_payload(
@@ -200,7 +224,7 @@ def extract_text_from_payload(
         _, vision_provider = provider_manager.get_vision_provider()
         max_pages = min(len(reader.pages), config.vision_max_pages)
         for index, page in enumerate(reader.pages, start=1):
-            text = (page.extract_text() or "").strip()
+            text = repair_visual_arabic((page.extract_text() or "").strip())
             if len(text) >= config.vision_native_text_threshold or index > max_pages:
                 page_texts.append(text)
                 continue
@@ -397,7 +421,9 @@ def _extract_metadata(text: str, title: str, page: int | None) -> dict:
         dict: Chunk metadata used for retrieval, citations, and filtering.
     """
     combined = f"{title}\n{text}"
-    law_number, law_year = _extract_law_reference(combined)
+    law_number, law_year = _extract_law_reference(title)  # the document's own law beats laws it cross-references
+    if not law_number:
+        law_number, law_year = _extract_law_reference(combined)
     article_number = _extract_article_number(text)
     court_name = _extract_court_name(combined)
     decision_number = _extract_decision_number(combined)
@@ -439,6 +465,7 @@ def build_chunks(text: str, title: str, page_texts: list[str], app_settings: Set
             for part in parts:
                 metadata = _extract_metadata(part, title, page=page_number)
                 results.append({"text": part, "metadata": metadata})
+        return _inherit_law_reference(results)
     else:
         parts = [part.strip() for part in LEGAL_HEADING_RE.split(text) if part.strip()]
         if len(parts) <= 1:
@@ -446,7 +473,23 @@ def build_chunks(text: str, title: str, page_texts: list[str], app_settings: Set
         for part in parts:
             metadata = _extract_metadata(part, title, page=None)
             results.append({"text": part, "metadata": metadata})
-    return results
+    return _inherit_law_reference(results)
+
+
+def _inherit_law_reference(chunks: list[dict]) -> list[dict]:
+    """Give article chunks the law number/year of the nearest law heading before them.
+
+    Splitting on legal headings separates "القانون رقم ... لسنة ..." from its articles; without this the articles
+    lose their law reference, which breaks citations and conflict detection between documents.
+    """
+    law_number = law_year = None
+    for chunk in chunks:
+        metadata = chunk["metadata"]
+        if metadata.get("law_number"):
+            law_number, law_year = metadata["law_number"], metadata.get("law_year")
+        elif law_number:
+            metadata["law_number"], metadata["law_year"] = law_number, metadata.get("law_year") or law_year
+    return chunks
 
 
 def _ensure_upload_dir() -> Path:

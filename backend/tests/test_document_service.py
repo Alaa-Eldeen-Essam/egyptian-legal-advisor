@@ -94,3 +94,32 @@ def test_resolve_document_branch_uses_chunk_majority_when_document_level_is_gene
 
     assert auto_branch == "general"
     assert branch == "labor"
+
+
+def test_article_chunks_inherit_law_reference_from_heading() -> None:
+    from app.services.document_service import build_chunks
+
+    chunks = build_chunks("القانون رقم 10 لسنة 2004\nالمادة 1\nيجوز رفع الدعوى.\nالمادة 2\nنص آخر.", "law", [])
+    articles = [c["metadata"] for c in chunks if c["metadata"].get("article_number")]
+    assert articles and all(m["law_number"] == "10" and m["law_year"] == "2004" for m in articles)
+
+
+def test_repair_visual_arabic_fixes_gazette_style_text() -> None:
+    import unicodedata
+    from app.services.document_service import repair_visual_arabic
+
+    visual = "ﻗﺎﻨﻭﻥ ﺭﻗﻡ ٤١ ﻟﺴﻨﺔ ٥٢٠٢ ﻤﺎﺩﺓ )٥٢١("
+    fixed = repair_visual_arabic(visual)
+    assert fixed == "قانون رقم ١٤ لسنة ٢٠٢٥ مادة (١٢٥)"
+    normal = "قانون رقم ١٤ لسنة ٢٠٢٥"
+    assert repair_visual_arabic(normal) == normal  # ordinary text is untouched
+    assert repair_visual_arabic("ﻤﺎﺩﺓ )۹۲۱(") == "مادة (١٢٩)"  # Persian digits too
+    assert repair_visual_arabic("ﻤﺎﺩﺓ \ue823)۹۲۱(") == "مادة (١٢٩)"  # private-use glyphs dropped
+    assert unicodedata.is_normalized("NFC", fixed)
+
+
+def test_safe_filename_keeps_arabic_and_drops_path_parts() -> None:
+    from app.services.document_service import _safe_filename
+
+    assert _safe_filename("قانون العمل 14.pdf") == "قانون_العمل_14.pdf"
+    assert _safe_filename("../../etc/passwd") == "passwd"

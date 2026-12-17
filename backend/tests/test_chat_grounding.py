@@ -547,3 +547,26 @@ def test_attempt_structured_generation_renders_final_sections_from_json() -> Non
     assert "المصادر" in answer
     assert "تنبيه" in answer
     assert "[1]" in answer
+
+
+def test_section_body_ignores_heading_word_inside_other_sections() -> None:
+    from app.services.chat_service import _extract_section_body
+
+    answer = ("الخلاصة\n- نص [1]\n\nدرجة الثقة\n- متوسطة: اختلافات بين بعض المصادر الأضعف\n\n"
+              "الأساس القانوني\n- المادة [1]\n\nالمصادر\n- [1] قانون العمل\n\nتنبيه\nنص")
+    assert _extract_section_body(answer, "المصادر") == "- [1] قانون العمل"
+
+
+def test_different_articles_of_same_law_are_not_conflicts() -> None:
+    from app.services.chat_service import _citations_share_anchor
+
+    a = {"kind": "document", "law_number": "14", "law_year": "2025", "article_number": "54", "title": "قانون العمل"}
+    b = {"kind": "document", "law_number": "14", "law_year": "2025", "article_number": "125", "title": "قانون العمل"}
+    assert not _citations_share_anchor(a, b)
+
+
+def test_generated_lines_drop_echoed_section_headings() -> None:
+    from app.services.chat_service import _normalize_generated_lines
+
+    assert _normalize_generated_lines(["الخلاصة", "- نص [1]"]) == ["- نص [1]"]
+    assert _normalize_generated_lines("الخلاصة:\nنص [1]") == ["نص [1]"]

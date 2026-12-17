@@ -467,3 +467,24 @@ select, .control {
     justify-content: flex-start;
   }
 }
+
+.answer-section {
+  margin: 14px 0 4px;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #6b4423;
+}
+
+.answer-section:first-child {
+  margin-top: 0;
+}
+
+.document-title,
+.document-meta {
+  display: block;
+  unicode-bidi: isolate;
+}
+
+.document-meta {
+  margin-top: 4px;
+}

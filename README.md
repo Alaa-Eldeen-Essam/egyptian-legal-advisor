@@ -1,6 +1,25 @@
 # Egyptian Legal Advisor
 
-Single-page React + FastAPI MVP for Egyptian legal chat.
+Ask legal questions in Egyptian Arabic and get answers **only from official Egyptian law texts**, each with the exact
+article, the source text and a confidence level. React + FastAPI + PostgreSQL/pgvector RAG.
+
+![Answer with article citation](docs/screenshots/answer.png)
+
+## Results (laptop, official Labour Law No. 14 of 2025 as the knowledge base)
+
+| | |
+|---|---|
+| Ingest | 112-page Official Gazette PDF → 437 searchable chunks, articles 1–298 recognised, ~25 s with local embeddings |
+| Answers | usually 2–6 s, structured: summary · confidence · legal basis · sources · notice |
+| Grounding | every claim must cite a source; conflicting sources are shown as a conflict; too little evidence → no guess |
+| Tests | 54 automated tests |
+
+Official Gazette PDFs store Arabic in "visual" order (presentation-form letters, mirrored brackets, reversed numbers);
+`repair_visual_arabic` in `backend/app/services/document_service.py` turns them back into searchable text.
+
+![Sources panel](docs/screenshots/sources.png)
+
+> Prototype for information only; it does not replace a licensed lawyer.
 
 ## Current Scope
 

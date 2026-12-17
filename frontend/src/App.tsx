@@ -44,6 +44,18 @@ const makeId = () => `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const legalBranchLabel = (branch?: string) =>
   LEGAL_BRANCH_OPTIONS.find(option => option.value === branch)?.label ?? 'عام';
 
+const ANSWER_SECTIONS = ['الخلاصة', 'درجة الثقة', 'الأساس القانوني', 'المصادر', 'تنبيه'];
+
+// Show the answer's fixed section names as headings instead of plain lines.
+const renderAnswer = (content: string) =>
+  content.split('\n').map((line, index) =>
+    ANSWER_SECTIONS.includes(line.trim().replace(/:$/, '')) ? (
+      <h4 key={index} className="answer-section">{line.trim().replace(/:$/, '')}</h4>
+    ) : (
+      <span key={index}>{line}{'\n'}</span>
+    ),
+  );
+
 const confidenceLabel = (value?: ChatMessage['answerConfidence']) => {
   if (value === 'high') return 'ثقة عالية';
   if (value === 'medium') return 'ثقة متوسطة';
@@ -381,8 +393,8 @@ export default function App() {
           <div className="document-list">
             {documents.map(doc => (
               <div key={doc.document_id} className="document-item">
-                <strong>{doc.original_filename || doc.filename}</strong>
-                <span>
+                <strong className="document-title">{doc.title || doc.original_filename || doc.filename}</strong>
+                <span className="document-meta" dir="rtl">
                   {doc.page_count ? `${doc.page_count} صفحة` : 'بدون صفحات'}
                   {doc.chunk_count ? ` • ${doc.chunk_count} أجزاء` : ''}
                   {doc.extraction_mode ? ` • ${doc.extraction_mode}` : ''}
@@ -427,7 +439,7 @@ export default function App() {
               {messages.map(message => (
                 <div key={message.id} className={`message-row ${message.role}`}>
                   <div className="message-bubble">
-                    {message.content || (message.isStreaming ? '...' : '')}
+                    {message.content ? renderAnswer(message.content) : message.isStreaming ? '...' : ''}
                     {message.sources?.length || message.answerConfidence || message.answerBasis ? (
                       <div className="bubble-meta">
                         {message.answerConfidence ? (
